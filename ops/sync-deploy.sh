@@ -11,6 +11,7 @@
 # 行为：校验分支与工作区 → git fetch --prune → git pull --ff-only →
 #       有变更才构建并重启（**仅文档变更默认跳过**，用 --build 强制）。
 #       工作区脏 → 拒绝执行：说明有人在服务器上手改了代码，先查清。
+#       Next 前端在 /root/scratch/notelab-next 内隔离构建，验证通过后切换并探活。
 #
 # 资源守护（2026-10-27 宕机后加，2 vCPU / 3.9 GB 机器上的硬约束）：
 #   · 全局部署锁：同一时刻只允许一个部署，后来的排队而不是并发叠加；
@@ -28,6 +29,7 @@ REPO_ROOT=/root/Notelab           # 三个 notelab 仓所在（2026-10-01 从 /r
 OPS_LOG_DIR=/root/ops
 PROG=$(basename "$0")
 OPS_DIR=$(cd "$(dirname "$0")" && pwd)
+source "$OPS_DIR/next-release.sh"
 
 # 构建资源上限的唯一来源是 ops/build-guard.sh（默认值写在那里，避免两处漂移）；
 # 临时放宽在调用前 export 即可，例如 BUILD_MEM_MAX=4000M ./sync-deploy.sh notelab-b。
@@ -86,18 +88,18 @@ docs_only() {
   return 0
 }
 
-# 等端口能应答 HTTP（不校验具体状态码——401/302/200 都算活着），只在完全无响应时失败
+# 默认接受 HTTP 响应。需要验证渲染时由调用方传入可接受的状态码模式。
 wait_http() {
-  local url=$1 timeout=${2:-40} i=0 code
+  local url=$1 timeout=${2:-40} accepted=${3:-[1-5][0-9][0-9]} i=0 code
   while [ "$i" -lt "$timeout" ]; do
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$url" 2>/dev/null || true)
-    if [ -n "$code" ] && [ "$code" != "000" ]; then
+    if [[ "$code" == $accepted ]]; then
       log "  探活 $url → HTTP $code"
       return 0
     fi
     sleep 1; i=$((i + 1))
   done
-  warn "$url 在 ${timeout}s 内无 HTTP 响应（进程可能没起来，看 pm2 logs）"
+  warn "$url 在 ${timeout}s 内未返回预期状态（最后状态 ${code:-无}，见 pm2 logs）"
   return 1
 }
 
@@ -233,7 +235,9 @@ archguard_gate() {
   # 变更落在 java/b/c 任一仓的源码下，或本仓 archguard/ 下（改了扫描器本身就该重扫）。
   # ⚠️ 2026-10-11：notelab-c 阶段 0 重排后，源码除 src/ 外还落在 apps/ 与 packages/，
   #    只匹配 src/ 会让「改了 play 域却跳过架构扫描」——正是最该扫的变更被漏掉。
-  printf '%s\n' "$1" | grep -qE '^(notelab-(java|b|c)/)?(src/|apps/|packages/|archguard/)' || return 0
+  if [ "$BUILD" != force ]; then
+    printf '%s\n' "$1" | grep -qE '^(notelab-(java|b|c)/)?(src/|apps/|packages/|archguard/)' || return 0
+  fi
   if [ "$DRY_RUN" = 1 ]; then log "  [dry-run] 跳过 ArchGuard 扫描"; return 0; fi
   log "  ArchGuard 架构门禁扫描…"
   # 🔴 2026-10-11 修：原写法 `( ... )` 后紧跟 `local rc=$?`，在 `set -e` 下**子 shell 的失败会
@@ -268,8 +272,7 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
     notelab-c)
       npm_install_if_needed "$changed"
       archguard_gate "$changed"
-      run_build "$repo" "npm run build"
-      pm2_restart notelab-c "http://127.0.0.1:3010/games/"
+      run_next_release notelab-c "http://127.0.0.1:3010/dashboard"
       # ⚠️ 2026-10-11（阶段 2）：/play/* 已是**独立 Next 应用**（apps/play，pm2 notelab-play，:3011）。
       #    根目录的 `npm run build` **完全构建不到它** —— 与 notelab-b 的 collab/ 是同一个坑：
       #    只改 apps/play/ 而不在这里单独构建+重启，代码更新会静默不生效（页面照旧，没有任何报错）。
@@ -281,13 +284,11 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
       #   · 根 tsconfig / package.json 变更同样包含在内（影响 node_modules 软链与路径映射）。
       if printf '%s\n' "$changed" | grep -qE '^(apps/play/|packages/shared/|package(-lock)?\.json$|tsconfig\.json$)'; then
         log "  apps/play 或 packages/shared 有变更 → 构建并重启独立应用 notelab-play"
-        run_build "notelab-play" "cd /root/Notelab/notelab-c/apps/play && npm run build"
-        pm2_restart notelab-play "http://127.0.0.1:3011/play/spire" 40
+        run_next_release notelab-play "http://127.0.0.1:3011/play/spire" apps/play
       fi ;;
     notelab-b)
       npm_install_if_needed "$changed"
-      run_build "$repo" "npm run build"
-      pm2_restart notelab-b "http://127.0.0.1:3020/admin/"
+      run_next_release notelab-b "http://127.0.0.1:3020/admin/analytics"
       # ⚠️ 协作画布的同步服务是**独立进程**（pm2 notelab-collab，:3030），
       #    `npm run build` 完全覆盖不到它 —— 只改 collab/ 而不重启它，
       #    代码更新会静默不生效（表现为"改了没反应"，很难排查）。
@@ -375,7 +376,7 @@ sync_one() {
   fi
   after=$(git rev-parse HEAD)
 
-  if [ "$before" = "$after" ]; then
+  if [ "$before" = "$after" ] && [ "$BUILD" != force ]; then
     log "已是最新（${after:0:7}），无需构建"
     return 0
   fi
