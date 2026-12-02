@@ -11,8 +11,8 @@ DRY_RUN=0
 LIVE="$ROOT/repo"
 mkdir -p "$LIVE/.next" "$LIVE/node_modules" "$LIVE/packages/shared"
 echo old > "$LIVE/.next/BUILD_ID"
-echo app > "$LIVE/package.json"
-echo shared > "$LIVE/packages/shared/index.js"
+echo '{"name":"next-release-fixture"}' > "$LIVE/package.json"
+echo 'module.exports = "shared"' > "$LIVE/packages/shared/index.js"
 ln -s ../packages/shared "$LIVE/node_modules/shared"
 cd "$LIVE"
 git init -q
@@ -27,17 +27,20 @@ run_build() ( eval "$2" || die "模拟构建失败" )
 npm() {
   [ "$(cat "$LIVE/.next/BUILD_ID")" = "$EXPECTED_LIVE" ] || die "构建覆盖了线上产物"
   [ "$(pwd -P)" != "$LIVE" ] || die "构建在生产工作目录里运行"
-  [ "$(cat node_modules/shared/index.js)" = shared ] || die "工作区依赖链接失效"
-  mkdir -p .next
+  [ "$(node -p 'require("shared")')" = shared ] || die "工作区依赖链接失效"
+  mkdir -p .next/server
   [ "$NEXT_FIXTURE" != broken ] || return 1
   echo "$NEXT_FIXTURE" > .next/BUILD_ID
   echo '{}' > .next/routes-manifest.json
+  echo 'console.log(require("shared"))' > .next/server/check.cjs
 }
 
-restart_next() { [ "$(cat "$LIVE/.next/BUILD_ID")" != unhealthy ]; }
+restart_next() {
+  [ "$(cat "$LIVE/.next/BUILD_ID")" != unhealthy ] && [ "$(node "$LIVE/.next/server/check.cjs")" = shared ]
+}
 
 EXPECTED_LIVE=old NEXT_FIXTURE=first run_next_release fixture http://127.0.0.1/
-[ -L .next ] && [ "$(cat .next/BUILD_ID)" = first ]
+[ -d .next ] && [ ! -L .next ] && [ "$(cat .next/BUILD_ID)" = first ]
 
 if (EXPECTED_LIVE=first NEXT_FIXTURE=broken run_next_release fixture http://127.0.0.1/); then
   die "构建失败返回了成功"
@@ -54,5 +57,5 @@ EXPECTED_LIVE=first NEXT_FIXTURE=second run_next_release fixture http://127.0.0.
 shopt -s nullglob
 releases=("$ROOT/scratch/notelab-next/fixture"/release.*)
 workdirs=("$ROOT/scratch/notelab-next/fixture"/build.*)
-[ "${#releases[@]}" = 2 ] && [ "${#workdirs[@]}" = 0 ]
+[ "${#releases[@]}" = 1 ] && [ "${#workdirs[@]}" = 0 ]
 echo '隔离构建、产物切换、探活回滚通过'

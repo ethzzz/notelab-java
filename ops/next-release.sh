@@ -1,18 +1,6 @@
 #!/usr/bin/env bash
 # 在独立工作目录构建 Next 应用。由 sync-deploy.sh 在持有部署锁时调用。
 
-switch_next_link() {  # $1=线上 .next 的父目录 $2=已完成的产物目录
-  local app=$1 output=$2 link_dir
-  link_dir=$(mktemp -d "$app/.next-link.XXXXXXXX") || return 1
-  if ln -s -- "$output" "$link_dir/current" && mv -Tf -- "$link_dir/current" "$app/.next"; then
-    rmdir -- "$link_dir"
-    return 0
-  fi
-  rm -f -- "$link_dir/current"
-  rmdir -- "$link_dir"
-  return 1
-}
-
 restart_next() {
   local name=$1 probe=$2
   pm2 restart "$name" --update-env >/dev/null 2>&1 || return 1
@@ -38,21 +26,22 @@ prepare_next_source() {
 }
 
 activate_next_release() {
-  local app=$1 ready=$2 store=$3 name=$4 probe=$5 previous= migrated=0 current
+  local app=$1 ready=$2 store=$3 name=$4 probe=$5 previous= current
   if [ -L "$app/.next" ]; then
-    current=$(readlink -f -- "$app/.next")
-    [[ "$current" == "$store"/release.* && -d "$current" ]] || die "当前 .next 链接指向未知位置：$app"
-    previous=$current
+    # 兼容隔离切换首版留下的软链接。
+    previous=$(readlink -f -- "$app/.next") || die "无法读取当前 .next 链接：$app"
+    [[ "$previous" == "$store"/release.* && -d "$previous" ]] || die "当前 .next 链接指向未知位置：$app"
+    unlink -- "$app/.next" || die "无法移除当前 .next 链接：$app"
   elif [ -d "$app/.next" ]; then
     previous=$(mktemp -d "$store/release.XXXXXXXX") || die "无法为旧产物准备保留目录"
     mv -T -- "$app/.next" "$previous" || die "无法保留旧 Next 产物"
-    migrated=1
   elif [ -e "$app/.next" ]; then
     die "当前 .next 不是构建目录：$app"
   fi
 
-  if ! switch_next_link "$app" "$ready"; then
-    if [ "$migrated" = 1 ]; then
+  # 将产物本体放回应用目录，使 Node 从应用自己的依赖目录解析外部模块。
+  if ! mv -T -- "$ready" "$app/.next"; then
+    if [ -n "$previous" ]; then
       mv -T -- "$previous" "$app/.next" || die "切换失败，旧产物保存在 $previous"
     fi
     die "无法切换 $name 的 Next 产物"
@@ -60,7 +49,7 @@ activate_next_release() {
   if ! restart_next "$name" "$probe"; then
     if [ -n "$previous" ]; then
       warn "$name 新产物未通过探活，切回上一次构建"
-      switch_next_link "$app" "$previous" && restart_next "$name" "$probe" \
+      mv -T -- "$app/.next" "$ready" && mv -T -- "$previous" "$app/.next" && restart_next "$name" "$probe" \
         || die "$name 回滚后仍未通过探活"
     fi
     die "$name 新产物未通过探活"
@@ -69,7 +58,7 @@ activate_next_release() {
   # 发布成功后只保留当前与上一份已知产物。
   for current in "$store"/release.*; do
     [ -d "$current" ] && [ ! -L "$current" ] || continue
-    [ "$current" = "$ready" ] || [ "$current" = "$previous" ] || rm -rf -- "$current"
+    [ "$current" = "$previous" ] || rm -rf -- "$current"
   done
 }
 
