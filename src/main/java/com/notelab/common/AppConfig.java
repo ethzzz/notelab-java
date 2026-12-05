@@ -273,7 +273,7 @@ public final class AppConfig {
     /**
      * 课程 JSON 目录，约定<strong>一门语言一个文件</strong>（{@code src/content/learning/<code>.json}）。
      *
-     * <p>为什么放在 B 端仓而不是 {@link com.notelab.model.LearningSeed}：课程正文是 145KB 级别的
+     * <p>为什么放在 B 端仓而不是后端的内置学习资源：课程正文是 145KB 级别的
      * 长 Markdown，写进 Java 字符串常量既没法 diff 也没法 review；放仓里随 git 走，改完部署 B 端即可生效。
      * 后端与 B 端同机部署，所以直接扫盘读（与 C 端素材清单同一套做法）。
      *

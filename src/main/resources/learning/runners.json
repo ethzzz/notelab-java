@@ -1,0 +1,66 @@
+[
+  {
+    "id" : "worker",
+    "name" : "浏览器原生 Worker",
+    "level" : "ready",
+    "engine" : "运行时自带",
+    "size" : "0",
+    "note" : "JS/TS/HTML 直接用浏览器的 Worker + Blob URL 隔离执行，不下载任何东西。零成本、零延迟，是最该先接的一档。TS 只需在浏览器里调一次 transpileModule（不做类型检查）。"
+  },
+  {
+    "id" : "pyodide",
+    "name" : "Pyodide（CPython→WASM）",
+    "level" : "ready",
+    "engine" : "Pyodide 0.29.x / Python 3.13",
+    "size" : "核心约 6–12MB（gzip）",
+    "note" : "真正的 CPython 编译到 WebAssembly，numpy/pandas 等 200+ 包预编译好按需下载。必须放 Worker 里（初始化要 1–3 秒，主线程会卡页面）。首次加载后浏览器缓存，可离线。⚠️ 资源要自托管：走公共 CDN 在国内不稳（本项目刚在 Quill 样式上踩过 jsdelivr 的坑）。"
+  },
+  {
+    "id" : "sqljs",
+    "name" : "sql.js（SQLite→WASM）",
+    "level" : "ready",
+    "engine" : "SQLite 3.x",
+    "size" : "约 1.5MB",
+    "note" : "整个 SQLite 编译成 WASM，在内存里建库跑任意 SQL，可导入/导出 .sqlite 文件。教程场景非常合适：每条 SQL 都能真跑真看结果。"
+  },
+  {
+    "id" : "fengari",
+    "name" : "Fengari（Lua 5.3 的 JS 实现）",
+    "level" : "ready",
+    "engine" : "Lua 5.3",
+    "size" : "约 300KB",
+    "note" : "纯 JavaScript 实现的 Lua 虚拟机，没有 WASM 下载成本。体积在这一档里最小，适合讲脚本语言基础。"
+  },
+  {
+    "id" : "clang-wasm",
+    "name" : "Clang→WASM",
+    "level" : "heavy",
+    "engine" : "Clang 22（LiveCodes 用同一份）",
+    "size" : "首屏 70MB+（clang 43MB + lld 23MB + sysroot 29MB，未压缩）",
+    "note" : "能把 C/C++ 源码在浏览器里真编译再执行。代价是首次加载量级到几十兆，且编译期间内存占用高 —— 适合做成「点一下才下载」的可选能力，别放在默认路径上。"
+  },
+  {
+    "id" : "cheerpj",
+    "name" : "CheerpJ（WASM JVM）",
+    "level" : "heavy",
+    "engine" : "Java 8（CheerpJ 3）",
+    "size" : "由官方云端提供，不占本站体积",
+    "note" : "社区版对个人项目免费（含个人商用），但**明确不允许自托管** —— 运行时由 LeaningTech 云端提供，意味着这条路径依赖外部服务可用性。另外只支持 Java 8，学不到现代 Java 的新特性。"
+  },
+  {
+    "id" : "server",
+    "name" : "后端沙箱",
+    "level" : "server",
+    "engine" : "Docker 容器（一语言一镜像）",
+    "size" : "不占首屏",
+    "note" : "Go/Rust/C# 这类编译链，浏览器里没有实用方案（业界 playground 也都是后端跑）。本站服务器有 Docker，可做「跑完即毁 + 超时 + 限内存 + 禁网」的沙箱。⚠️ 但服务器只有 2 核 3.9G 且已在吃 swap —— 真要做必须先加上资源上限与并发闸门。"
+  },
+  {
+    "id" : "none",
+    "name" : "暂不执行",
+    "level" : "none",
+    "engine" : "—",
+    "size" : "—",
+    "note" : "只做「知识讲解 + 随堂测试」，不执行代码。语言本身没方案，或当前阶段先不接运行器。"
+  }
+]

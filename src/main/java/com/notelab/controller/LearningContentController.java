@@ -44,7 +44,7 @@ import java.util.stream.Stream;
  * <p><b>没有发布快照</b>：这是后台知识库，不是 C 端消费的内容，编辑即生效。
  *
  * <p><b>runners 是只读的</b>：运行能力表（哪门语言能不能在浏览器里跑、走什么方案）
- * 由 {@link LearningSeed#RUNNERS} 这份代码常量维护，**不接受前端提交** ——
+ * 由 {@link LearningSeed#runners()} 读取内置资源，**不接受前端提交** ——
  * 它描述的是本站的工程能力，不是可编辑的教学内容。save() 里刻意不 put 它。
  *
  * <p>⚠️ 已上线后改内置内容不生效：库里 tracks 非空时一律以库里的为准（用户的删改要保住）。
@@ -179,20 +179,16 @@ public class LearningContentController {
     /**
      * learning 出口。
      *
-     * <p>{@code runners} **永远**来自代码常量（只读）：它是本站的工程能力描述，
+     * <p>{@code runners} 始终来自内置资源（只读）：它是本站的工程能力描述，
      * 不属于可编辑内容，前端提交的同名字段会被白名单丢掉。
      */
-    @SuppressWarnings("unchecked")
     private static Map<String, Object> learningOf(Map<String, Object> cfg) {
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("runners", new ArrayList<>(LearningSeed.RUNNERS));
+        out.put("runners", new ArrayList<>(LearningSeed.runners()));
 
-        List<Object> tracks = new ArrayList<Object>(LearningSeed.BASE_TRACKS);
-        Object o = cfg.get("learning");
-        if (o instanceof Map) {
-            Object ts = ((Map<String, Object>) o).get("tracks");
-            if (ts instanceof List && !((List<?>) ts).isEmpty()) tracks = new ArrayList<Object>((List<Object>) ts);
-        }
+        List<?> savedTracks = cfg.get("learning") instanceof Map<?, ?> learning
+                && learning.get("tracks") instanceof List<?> list ? list : List.of();
+        List<Object> tracks = new ArrayList<>(savedTracks.isEmpty() ? LearningSeed.baseTracks() : savedTracks);
 
         // 库里已有同 code 的课程时，文件版本让位：用户改过的内容优先，文件只补空缺
         Set<String> codes = new LinkedHashSet<>();

@@ -80,7 +80,7 @@ public final class MenuTree {
                     menu("dev-summary", "项目开发总结", "📓", "/practice/dev-summary", true))),
             // 编程学习：语言 → 阶段 → 课时 → 随堂测试，每节课有讲解 + 可运行示例 + 选择题。
             // 内容存 ui_config.learning（见 LearningContentController），后台知识库、编辑即生效、无发布快照。
-            // 每个语言带 runner 标签说明「能不能在浏览器里真跑、走什么方案」（能力表只读，见 LearningSeed.RUNNERS）。
+            // 每个语言的 runner 对应内置只读运行方案，见 LearningSeed.runners()。
             // ⚠️ 路由 /learning 必须同步登记在 PageRoutes.PAGE_ROUTES，漏了叶子会被 RBAC 过滤 → 谁都看不到。
             //
             // 学习路线文档（2026-10-18）：同一分组下再挂三份**长文档**，与上面的「课程」分工不同 ——
