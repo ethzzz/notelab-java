@@ -1,6 +1,5 @@
 package com.notelab.infra;
 
-import com.notelab.service.LlmGateway;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -8,7 +7,6 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -27,7 +25,7 @@ import java.util.Map;
  * {@code /models} 返回 200（key 有效），但对**所有模型**的 chat 都返回 403 AccessDenied.Unpurchased
  * （没开通）—— 用 /models 判定会得出"可用"的假阳性。
  *
- * <p>2026-10-20 起探测改为经 {@link LlmGateway}（此前自己拼 HTTP + 自己轮换 key）：
+ * <p>探测默认走上层注入的 {@link ProbeRunner}：
  * 好处是 key 轮换与失效标记只在一个地方（{@link KeyRing}），探活也顺带计入用量账本。
  * 代价是探测会生成一小段回答（之前是 {@code max_tokens=1}）——"ping" 的回答只有几十 token，
  * 且有 5 分钟缓存，可以接受。
@@ -43,11 +41,36 @@ public final class LlmHealth {
     private static volatile long checkedAt = 0L;
     private static volatile String reason = "";
 
+    /** 实际探活回调（由上层注入 LlmGateway::chatModel，消除 infra -> service 反向依赖） */
+    @FunctionalInterface
+    public interface ProbeRunner {
+        String ping(String modelId, int timeoutSec) throws Exception;
+    }
+
+    private static volatile ProbeRunner probeRunner;
+
     private LlmHealth() {}
+
+    public static void setProbeRunner(ProbeRunner runner) {
+        probeRunner = runner;
+    }
+
+    private static int configuredKeyCount() {
+        int n = 0;
+        for (LlmProviders.Provider p : LlmProviders.all().values()) {
+            if (p.enabled()) n += p.apiKeys().size();
+        }
+        return n;
+    }
+
+    private static String currentDefaultModelId() {
+        ModelRegistry.Target t = ModelRegistry.resolveAlias(ModelRegistry.defaultAlias());
+        return t == null ? "" : t.modelId();
+    }
 
     /** 是否配置了至少一把 key（没配就没必要探测，直接判定不可用） */
     public static boolean configured() {
-        return LlmGateway.keyCount() > 0;
+        return configuredKeyCount() > 0;
     }
 
     /** 缓存优先的可用性判定；缓存过期才真探测一次 */
@@ -78,7 +101,7 @@ public final class LlmHealth {
         reason = why == null ? "" : why;
         if (!changed) return;
         if (ok) {
-            log.info("大模型可用性：已恢复可用（model={}）", LlmGateway.defaultModelId());
+            log.info("大模型可用性：已恢复可用（model={}）", currentDefaultModelId());
         } else {
             log.warn("大模型可用性：不可用（{}）—— 依赖大模型的判分/生成将降级为本地实现，{} 分钟内不再探测",
                     reason, TTL_MS / 60000);
@@ -86,9 +109,11 @@ public final class LlmHealth {
     }
 
     private static Result doProbe() {
-        String model = LlmGateway.defaultModelId();
+        String model = currentDefaultModelId();
         try {
-            LlmGateway.chatModel(model, List.of(Map.of("role", "user", "content", "ping")), PROBE_TIMEOUT_SEC);
+            ProbeRunner runner = probeRunner;
+            if (runner == null) throw new IllegalStateException("模型探测器未初始化");
+            runner.ping(model, PROBE_TIMEOUT_SEC);
             log.info("LlmHealth 探测：model={} 可用=true", model);
             return new Result(true, "");
         } catch (LlmException e) {
@@ -110,8 +135,8 @@ public final class LlmHealth {
         m.put("available", ok);
         m.put("mode", ok ? "llm" : "local");
         m.put("reason", reason);
-        m.put("key_count", LlmGateway.keyCount());
-        m.put("model", LlmGateway.defaultModelId());
+        m.put("key_count", configuredKeyCount());
+        m.put("model", currentDefaultModelId());
         m.put("checked_at", checkedAt == 0 ? null
                 : LocalDateTime.ofInstant(Instant.ofEpochMilli(checkedAt), ZoneId.systemDefault()).toString());
         return m;

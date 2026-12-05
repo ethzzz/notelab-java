@@ -1,13 +1,14 @@
 package com.notelab.common;
 
-import com.notelab.dao.CPermDao;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.util.AntPathMatcher;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * C 端接口门禁：按**用户组**（{@code c_user_groups}）持有的路由码校验 {@code /api/c/**}。
@@ -91,14 +92,20 @@ public final class CPermGuard {
 
     /** 已登记的 C 端 api 路径 pattern（含 {var}），启动时由 PermService 刷新 */
     private static volatile List<String> cPatterns;
+    /** C 端路由数据源（由上层注入，保持 common 包零 dao 依赖） */
+    private static volatile Supplier<List<Map<String, Object>>> routeSupplier = List::of;
 
     private CPermGuard() {}
+
+    public static void setRouteSupplier(Supplier<List<Map<String, Object>>> supplier) {
+        routeSupplier = supplier == null ? List::of : supplier;
+    }
 
     /** 从 perm_routes(side='c') 重新加载。读库失败时**保留原值**（不清空），避免抖动把站点闸死。 */
     public static void reload() {
         List<String> loaded = new ArrayList<>();
         try {
-            for (java.util.Map<String, Object> r : CPermDao.listCRoutes()) {
+            for (Map<String, Object> r : routeSupplier.get()) {
                 if (!"api".equals(String.valueOf(r.get("kind")))) continue;
                 String p = String.valueOf(r.get("path"));
                 if (p == null || p.isEmpty()) continue;

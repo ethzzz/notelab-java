@@ -10,8 +10,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Map;
-import com.notelab.dao.UserDao;
-import com.notelab.dao.CUserDao;
 
 /**
  * HMAC 会话 Cookie，与 Python 版 make_token / parse_token 完全一致，保证切流后登录态兼容。
@@ -34,6 +32,25 @@ import com.notelab.dao.CUserDao;
 public final class Session {
 
     private Session() {}
+
+    /** 用户会话数据源（由 Bootstrap 在启动期注入 UserDao / CUserDao，保持 common 包零持久层依赖） */
+    public interface UserStore {
+        int sessionVersion(long userId);
+        Map<String, Object> findById(long userId);
+    }
+
+    private static final UserStore EMPTY_STORE = new UserStore() {
+        @Override public int sessionVersion(long userId) { return 0; }
+        @Override public Map<String, Object> findById(long userId) { return null; }
+    };
+
+    private static volatile UserStore bStore = EMPTY_STORE;
+    private static volatile UserStore cStore = EMPTY_STORE;
+
+    public static void wireStores(UserStore bUserStore, UserStore cUserStore) {
+        bStore = bUserStore == null ? EMPTY_STORE : bUserStore;
+        cStore = cUserStore == null ? EMPTY_STORE : cUserStore;
+    }
 
     /** 解析结果：uid + 会话版本（旧 token 的 version 恒为 0） */
     public record Parsed(long uid, int version) {}
@@ -62,7 +79,7 @@ public final class Session {
      */
     public static String makeToken(long userId) {
         long exp = System.currentTimeMillis() / 1000 + AppConfig.SESSION_TTL;
-        int ver = UserDao.sessionVersion(userId);
+        int ver = bStore.sessionVersion(userId);
         String payload = userId + "." + exp + "." + ver;
         return Base64.getUrlEncoder().encodeToString(
                 (payload + "." + hmacSha256Hex(payload)).getBytes(StandardCharsets.UTF_8));
@@ -111,7 +128,7 @@ public final class Session {
             if (AppConfig.SESSION_COOKIE.equals(c.getName())) {
                 Parsed p = parseToken(c.getValue());
                 if (p == null) return null;
-                Map<String, Object> u = UserDao.getUserById(p.uid());
+                Map<String, Object> u = bStore.findById(p.uid());
                 if (u == null) return null;
                 // 版本不一致 = 该 token 已被撤销（改密码 / 重置密码）
                 if (versionOf(u) != p.version()) return null;
@@ -159,7 +176,7 @@ public final class Session {
     /** C 端新 token = base64url("c.{uid}.{exp}.{ver}.{hmac(c.uid.exp.ver)}")（5 段） */
     public static String makeCToken(long userId) {
         long exp = System.currentTimeMillis() / 1000 + AppConfig.SESSION_TTL;
-        int ver = CUserDao.sessionVersion(userId);
+        int ver = cStore.sessionVersion(userId);
         String payload = "c." + userId + "." + exp + "." + ver;
         return Base64.getUrlEncoder().encodeToString(
                 (payload + "." + hmacSha256Hex(payload)).getBytes(StandardCharsets.UTF_8));
@@ -206,7 +223,7 @@ public final class Session {
             if (AppConfig.SESSION_COOKIE_C.equals(c.getName())) {
                 Parsed p = parseCToken(c.getValue());
                 if (p == null) return null;
-                Map<String, Object> u = CUserDao.getCUserById(p.uid());
+                Map<String, Object> u = cStore.findById(p.uid());
                 if (u == null || !"active".equals(u.get("status"))) return null;
                 // 版本不一致 = 已被撤销（C 端改密码 / 管理员重置）
                 if (versionOf(u) != p.version()) return null;

@@ -1,11 +1,13 @@
 package com.notelab.service;
 
 import com.notelab.infra.LlmException;
+import com.notelab.infra.LlmHealth;
 import com.notelab.infra.LlmProviders;
 import com.notelab.infra.LlmTransport;
 import com.notelab.infra.ModelRegistry;
 import com.notelab.infra.OpenAiCompatTransport;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -56,6 +58,14 @@ public final class LlmGateway {
         }
     }
 
+    /** 由 Bootstrap 在启动期将模型配置、记账和探活能力接入传输层。 */
+    public static void wireInfraHooks() {
+        ModelRegistry.setConfigSupplier(UiConfigService::getConfig);
+        OpenAiCompatTransport.setUsageRecorder(LlmUsageService::record);
+        LlmHealth.setProbeRunner((modelId, timeoutSec) ->
+                chatModel(modelId, List.of(Map.of("role", "user", "content", "ping")), timeoutSec));
+    }
+
     private LlmGateway() {}
 
     // ==================================================================================
@@ -76,6 +86,49 @@ public final class LlmGateway {
     public static String chatModel(String modelId, List<Map<String, String>> messages, int timeoutSec) {
         ModelRegistry.Target t = resolveModelOrThrow(modelId);
         return complete(t, messages, timeoutSec);
+    }
+
+    // ==================================================================================
+    // Agent 工具调用（Tool Calling / Function Calling）
+    // ==================================================================================
+
+    public static LlmTransport.ToolTurn chatWithTools(String alias, List<Map<String, Object>> messages,
+                                                      List<Map<String, Object>> tools) {
+        return chatWithTools(alias, messages, tools, null, 120, true);
+    }
+
+    public static LlmTransport.ToolTurn chatWithTools(String alias, List<Map<String, Object>> messages,
+                                                      List<Map<String, Object>> tools, Object toolChoice,
+                                                      int timeoutSec, boolean disableThinking) {
+        ModelRegistry.Target t = resolveAliasOrThrow(alias);
+        return completeWithTools(t, messages, tools, toolChoice, timeoutSec, disableThinking);
+    }
+
+    public static LlmTransport.ToolTurn chatModelWithTools(String modelId, List<Map<String, Object>> messages,
+                                                           List<Map<String, Object>> tools, Object toolChoice,
+                                                           int timeoutSec, boolean disableThinking) {
+        ModelRegistry.Target t = resolveModelOrThrow(modelId);
+        return completeWithTools(t, messages, tools, toolChoice, timeoutSec, disableThinking);
+    }
+
+    /** 构造 OpenAI 标准 function tool schema 定义 */
+    public static Map<String, Object> functionTool(String name, String description, Map<String, Object> parametersSchema) {
+        Map<String, Object> fn = new LinkedHashMap<>();
+        fn.put("name", name);
+        fn.put("description", description == null ? "" : description);
+        fn.put("parameters", parametersSchema == null
+                ? Map.of("type", "object", "properties", Map.of())
+                : parametersSchema);
+        return Map.of("type", "function", "function", fn);
+    }
+
+    /** 构造回传给模型的 role="tool" 观测结果消息 */
+    public static Map<String, Object> toolResultMessage(String toolCallId, String content) {
+        Map<String, Object> msg = new LinkedHashMap<>();
+        msg.put("role", "tool");
+        msg.put("tool_call_id", toolCallId == null ? "" : toolCallId);
+        msg.put("content", content == null ? "" : content);
+        return msg;
     }
 
     // ==================================================================================
@@ -205,6 +258,22 @@ public final class LlmGateway {
             throw e;
         } catch (Exception e) {
             throw new IllegalStateException("模型调用异常：" + e.getMessage(), e);
+        }
+    }
+
+    private static LlmTransport.ToolTurn completeWithTools(ModelRegistry.Target t, List<Map<String, Object>> messages,
+                                                           List<Map<String, Object>> tools, Object toolChoice,
+                                                           int timeoutSec, boolean disableThinking) {
+        LlmUsageService.assertWithinDaily();
+        LlmTransport transport = transportFor(t.provider());
+        try {
+            return transport.completeWithTools(t.provider(), t.modelId(), messages, tools, toolChoice, timeoutSec, disableThinking);
+        } catch (LlmException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("模型工具调用异常：" + e.getMessage(), e);
         }
     }
 

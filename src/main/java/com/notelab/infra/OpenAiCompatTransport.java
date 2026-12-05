@@ -2,7 +2,6 @@ package com.notelab.infra;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.notelab.common.JsonUtil;
-import com.notelab.service.LlmUsageService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -14,20 +13,16 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * OpenAI 兼容协议的传输实现（DeepSeek / OpenAI / Qwen 都是这一套）。
+ * OpenAI 兼容协议传输实现（DeepSeek / OpenAI / Qwen）。
  *
- * <p>逻辑从旧 {@code QwenClient} 逐字搬过来，改动只有三处：
- * ① 平台不再是全局单值，而是入参 {@code provider}（baseUrl 与 key 都从 {@link LlmProviders} 取）；
- * ② key 轮换从全局 {@code QwenKeys} 换成按平台的 {@link KeyRing}；
- * ③ 错误类型从 {@code QwenClient.ModelHttpException} 换成 {@link LlmException}。
- *
- * <p>⚠️ 这个类**不做限额检查**（那是 {@code LlmGateway} 的职责）：传输层只管"发出去、收回来、记账"。
- * 记账仍在这里，因为只有这里拿得到响应里的 {@code usage}。
+ * <p>用量记账经 {@link UsageRecorder} 回调投递给上层，保持 {@code infra} 包零 {@code service} 依赖；
+ * 同时支持同步对话、流式对话与 Agent Tool Calling（{@link #completeWithTools}）。
  */
 public final class OpenAiCompatTransport implements LlmTransport {
 
@@ -37,32 +32,68 @@ public final class OpenAiCompatTransport implements LlmTransport {
             .connectTimeout(Duration.ofSeconds(30))
             .build();
 
-    /** 单例：无状态（轮换状态在 KeyRing 里），不必每次 new */
+    @FunctionalInterface
+    public interface UsageRecorder {
+        void record(String model, String key, boolean ok, int status,
+                    int promptTokens, int completionTokens, int totalTokens, boolean stream);
+    }
+
+    private static volatile UsageRecorder usageRecorder =
+            (model, key, ok, status, pt, ct, tt, stream) -> {};
+
+    public static void setUsageRecorder(UsageRecorder recorder) {
+        usageRecorder = recorder == null
+                ? (model, key, ok, status, pt, ct, tt, stream) -> {}
+                : recorder;
+    }
+
     public static final OpenAiCompatTransport INSTANCE = new OpenAiCompatTransport();
 
     private OpenAiCompatTransport() {}
 
     // ==================================================================================
-    // 非流式
+    // 非流式（纯文本）
     // ==================================================================================
 
     @Override
     public String complete(String provider, String model, List<Map<String, String>> messages, int timeoutSec)
             throws Exception {
+        List<Map<String, Object>> casted = new ArrayList<>(messages.size());
+        for (Map<String, String> m : messages) casted.add(new LinkedHashMap<>(m));
+        return completeWithTools(provider, model, casted, null, null, timeoutSec, false).content();
+    }
+
+    // ==================================================================================
+    // Agent 单步推理（支持 tools / tool_calls / role="tool"）
+    // ==================================================================================
+
+    @Override
+    public ToolTurn completeWithTools(String provider, String model, List<Map<String, Object>> messages,
+                                      List<Map<String, Object>> tools, Object toolChoice,
+                                      int timeoutSec, boolean disableThinking) throws Exception {
         List<String> keys = KeyRing.candidates(provider);
         if (keys.isEmpty()) throw new IllegalStateException("平台 " + provider + " 没有配置 API key");
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", model);
+        payload.put("messages", messages);
+        payload.put("stream", false);
+        if (tools != null && !tools.isEmpty()) {
+            payload.put("tools", tools);
+            if (toolChoice != null) payload.put("tool_choice", toolChoice);
+        }
+        if (disableThinking) payload.put("enable_thinking", false);
+        String bodyJson = JsonUtil.write(payload);
 
         LlmException last = null;
         for (String key : keys) {
             String url = chatUrl(provider);
-            Map<String, Object> payload = Map.of("model", model, "messages", messages, "stream", false);
             HttpResponse<String> resp = HTTP.send(request(url, key, timeoutSec).POST(
-                            HttpRequest.BodyPublishers.ofString(JsonUtil.write(payload), StandardCharsets.UTF_8))
+                            HttpRequest.BodyPublishers.ofString(bodyJson, StandardCharsets.UTF_8))
                     .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 
             if (resp.statusCode() != 200) {
-                // 失败的调用也记一行（tokens 为 0）：页面上的"失败数"才有来源
-                LlmUsageService.record(model, key, false, resp.statusCode(), 0, 0, 0, false);
+                usageRecorder.record(model, key, false, resp.statusCode(), 0, 0, 0, false);
                 LlmException e = new LlmException(resp.statusCode(), resp.body());
                 String reason = KeyRing.unusableReason(resp.statusCode(), resp.body());
                 if (reason != null) {
@@ -75,12 +106,29 @@ public final class OpenAiCompatTransport implements LlmTransport {
 
             JsonNode json = JsonUtil.parse(resp.body());
             JsonNode u = json.at("/usage");
-            LlmUsageService.record(model, key, true, 200,
+            usageRecorder.record(model, key, true, 200,
                     u.path("prompt_tokens").asInt(0),
                     u.path("completion_tokens").asInt(0),
                     u.path("total_tokens").asInt(0), false);
             KeyRing.markWorking(provider, key);
-            return json.at("/choices/0/message/content").asText("");
+
+            JsonNode choice = json.at("/choices/0");
+            JsonNode msgNode = choice.path("message");
+            String content = msgNode.path("content").isNull() ? "" : msgNode.path("content").asText("");
+            String finishReason = choice.path("finish_reason").asText("");
+            List<ToolCall> calls = new ArrayList<>();
+            JsonNode tcArr = msgNode.path("tool_calls");
+            if (tcArr.isArray()) {
+                for (JsonNode tc : tcArr) {
+                    JsonNode fn = tc.path("function");
+                    calls.add(new ToolCall(
+                            tc.path("id").asText(""),
+                            fn.path("name").asText(""),
+                            fn.path("arguments").asText("{}")
+                    ));
+                }
+            }
+            return new ToolTurn(content, calls, finishReason);
         }
         if (last != null) {
             log.warn("[{}] 非流式调用失败：{} 把候选 key 全不可用，最后 HTTP {}（model={}）",
@@ -113,7 +161,6 @@ public final class OpenAiCompatTransport implements LlmTransport {
                 KeyRing.markWorking(provider, key);
                 return null;
             }
-            // 已经把内容吐给前端了就不能再换 key 重试（会重复输出），与旧实现一致
             if (emitted[0] == 0) {
                 int status = statusOf(err);
                 String reason = KeyRing.unusableReason(status, bodyOf(err));
@@ -137,7 +184,6 @@ public final class OpenAiCompatTransport implements LlmTransport {
         payload.put("model", model);
         payload.put("messages", messages);
         payload.put("stream", true);
-        // 让 provider 在最后一个 SSE 分片里带上 usage；不带的话流式调用（聊天/TRPG）的用量就完全拿不到
         payload.put("stream_options", Map.of("include_usage", true));
         if (disableThinking) payload.put("enable_thinking", false);
 
@@ -153,7 +199,7 @@ public final class OpenAiCompatTransport implements LlmTransport {
             } catch (Exception e) {
                 body = "";
             }
-            LlmUsageService.record(model, key, false, resp.statusCode(), 0, 0, 0, true);
+            usageRecorder.record(model, key, false, resp.statusCode(), 0, 0, 0, true);
             return "模型返回 HTTP " + resp.statusCode() + "：" + body.substring(0, Math.min(300, body.length()));
         }
 
@@ -178,24 +224,14 @@ public final class OpenAiCompatTransport implements LlmTransport {
                         usage[2] = u.path("total_tokens").asInt(usage[0] + usage[1]);
                     }
                 } catch (Exception ignored) {
-                    // 与 Python 版一致：解析失败的行直接跳过
                 }
             }
         }
-        LlmUsageService.record(model, key, true, 200, usage[0], usage[1], usage[2], true);
+        usageRecorder.record(model, key, true, 200, usage[0], usage[1], usage[2], true);
         return null;
     }
 
-    // ==================================================================================
-    // 工具
-    // ==================================================================================
-
-    /**
-     * 拉该平台真实的模型清单（{@code GET /models}）—— **只用于后台诊断**：
-     * "这把 key 到底能用哪些模型"。调用方的可选清单来自 {@code ModelRegistry} 的 catalog，
-     * 不以 provider 的返回为准（DeepSeek 只列两个 id，探测结果不一定完整）。
-     */
-    public com.fasterxml.jackson.databind.JsonNode fetchModels(String provider) throws Exception {
+    public JsonNode fetchModels(String provider) throws Exception {
         LlmProviders.Provider p = LlmProviders.get(provider);
         if (p == null) throw new IllegalStateException("平台未配置：" + provider);
         String key = p.apiKeys().isEmpty() ? "" : p.apiKeys().get(0);
@@ -223,7 +259,6 @@ public final class OpenAiCompatTransport implements LlmTransport {
         return base.replaceAll("/+$", "") + "/chat/completions";
     }
 
-    /** 从 "模型返回 HTTP {status}：{body}" 里取状态码（全角冒号） */
     private static int statusOf(String err) {
         try {
             int s = err.indexOf("HTTP ") + 5;

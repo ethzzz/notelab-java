@@ -1,18 +1,25 @@
 package com.notelab;
 
 import com.notelab.service.LlmGateway;
-
 import com.notelab.infra.LlmProviders;
 
 import javax.sql.DataSource;
 
 import com.notelab.common.AppConfig;
+import com.notelab.common.CPermGuard;
+import com.notelab.common.PermGuard;
+import com.notelab.common.PermSide;
+import com.notelab.common.Session;
 import com.notelab.dao.BlogDeployDao;
+import com.notelab.dao.CPermDao;
+import com.notelab.dao.CUserDao;
 import com.notelab.dao.Db;
 import com.notelab.dao.PermDao;
 import com.notelab.dao.TrpgDao;
+import com.notelab.dao.UserDao;
 import com.notelab.service.PermService;
 import com.notelab.service.RagService;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +38,26 @@ public class Bootstrap implements CommandLineRunner {
 
     @Autowired
     private DataSource dataSource;
+
+    public Bootstrap() {
+        wireCrossLayerHooks();
+    }
+
+    private static void wireCrossLayerHooks() {
+        Session.wireStores(
+                new Session.UserStore() {
+                    @Override public int sessionVersion(long userId) { return UserDao.sessionVersion(userId); }
+                    @Override public Map<String, Object> findById(long userId) { return UserDao.getUserById(userId); }
+                },
+                new Session.UserStore() {
+                    @Override public int sessionVersion(long userId) { return CUserDao.sessionVersion(userId); }
+                    @Override public Map<String, Object> findById(long userId) { return CUserDao.getCUserById(userId); }
+                }
+        );
+        PermGuard.setRouteSupplier(() -> PermDao.listRoutes(PermSide.B));
+        CPermGuard.setRouteSupplier(CPermDao::listCRoutes);
+        LlmGateway.wireInfraHooks();
+    }
 
     @Override
     public void run(String... args) {

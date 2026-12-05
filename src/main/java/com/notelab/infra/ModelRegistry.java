@@ -1,7 +1,6 @@
 package com.notelab.infra;
 
 import com.notelab.common.AppConfig;
-import com.notelab.service.UiConfigService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -10,29 +9,13 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * 模型注册表：**别名 → (平台, 厂商模型名)**，以及每个平台允许的模型清单（allowlist）。
  *
- * <h3>为什么需要"别名"这一层</h3>
- * 代码里的意图（聊天默认、判分、RAG、TRPG、博客起草）不该写死厂商模型名 ——
- * 2026-10-20 就因为老会话存了 {@code qwen3.8-max}、换平台后一发送就 400。
- * 现在代码只写 {@code chat} / {@code reasoning} / {@code fast}，换平台改配置即可。
- *
- * <h3>为什么还需要"厂商模型名"</h3>
- * 用户在后台**选模型**时要看到具体是哪个模型（竞技场的意义就是对比模型），
- * 所以对外的可选清单（catalog）仍是厂商名，别名只活在代码与配置里。
- *
- * <h3>数据来源</h3>
- * {@code ui_config.llm_models}：
- * <pre>
- * { "aliases": { "chat": {"provider":"deepseek","id":"deepseek-flash"},
- *                "reasoning": {"provider":"deepseek","id":"deepseek-v4-pro"} },
- *   "defaultAlias": "chat",
- *   "catalog": { "deepseek": ["deepseek-flash","deepseek-v4-pro"] } }
- * </pre>
- * 没有配置时用环境变量引导（单平台 + {@code LLM_MODEL}），保证升级那一次启动可用。
- * 缓存 60 秒：后台改完配置不必重启，最迟一分钟生效。
+ * <p>数据来源：{@code ui_config.llm_models}（由上层注入 {@code configSupplier} 读取，保持 infra 零 service 依赖）；
+ * 未配置时用环境变量引导（单平台 + {@code LLM_MODEL}），缓存 60 秒。
  */
 public final class ModelRegistry {
 
@@ -47,14 +30,16 @@ public final class ModelRegistry {
                             Map<String, List<String>> catalog, long at) {}
 
     private static volatile Snapshot cache;
+    private static volatile Supplier<Map<String, Object>> configSupplier = Map::of;
 
     private ModelRegistry() {}
 
-    // ==================================================================================
-    // 解析
-    // ==================================================================================
+    public static void setConfigSupplier(Supplier<Map<String, Object>> supplier) {
+        configSupplier = supplier == null ? Map::of : supplier;
+        cache = null;
+    }
 
-    /** 别名 → 目标；未知别名返回 null（调用方据此报"未知别名"） */
+    /** 别名 → 目标；未知别名回退默认别名 */
     public static Target resolveAlias(String alias) {
         Snapshot s = snapshot();
         Target t = s.aliases().get(alias);
@@ -62,12 +47,7 @@ public final class ModelRegistry {
         return t;
     }
 
-    /**
-     * 厂商模型名 → 目标（**allowlist 校验点**）。
-     *
-     * <p>只有登记在 catalog 里的模型名才允许调用 —— 这样"老会话里存的旧模型名"会在本地被拒，
-     * 而不是转发给 provider 换一个 400。
-     */
+    /** 厂商模型名 → 目标（allowlist 校验点） */
     public static Target resolveModelId(String modelId) {
         if (modelId == null || modelId.isBlank()) return null;
         String id = modelId.trim();
@@ -107,6 +87,7 @@ public final class ModelRegistry {
         snapshot().catalog().forEach((k, v) -> out.put(k, new ArrayList<>(v)));
         return out;
     }
+
     /** 全部别名（后台展示用） */
     public static Map<String, Target> aliases() {
         return snapshot().aliases();
@@ -121,11 +102,6 @@ public final class ModelRegistry {
         cache = null;
     }
 
-    // ==================================================================================
-    // 内部
-    // ==================================================================================
-
-    /** id → provider（去重保序：同一 id 出现在多个平台时取先出现的） */
     private static Map<String, String> catalogOrdered() {
         Map<String, String> out = new LinkedHashMap<>();
         for (Map.Entry<String, List<String>> e : snapshot().catalog().entrySet()) {
@@ -147,7 +123,7 @@ public final class ModelRegistry {
     private static Snapshot load() {
         long now = System.currentTimeMillis();
         try {
-            Object raw = UiConfigService.getConfig().get(CFG_KEY);
+            Object raw = configSupplier.get().get(CFG_KEY);
             if (raw instanceof Map<?, ?> m) {
                 Map<String, Target> aliases = new LinkedHashMap<>();
                 Object a = m.get("aliases");
@@ -177,7 +153,6 @@ public final class ModelRegistry {
                 String def = m.get("defaultAlias") == null ? "" : String.valueOf(m.get("defaultAlias")).trim();
                 if (!aliases.isEmpty()) {
                     if (def.isEmpty() || !aliases.containsKey(def)) def = aliases.keySet().iterator().next();
-                    // catalog 没配时，用别名的目标兜底（至少保证"当前在用的模型"可选）
                     if (catalog.isEmpty()) catalog = catalogFromAliases(aliases);
                     return new Snapshot(aliases, def, catalog, now);
                 }
@@ -188,7 +163,6 @@ public final class ModelRegistry {
         return bootstrap(now);
     }
 
-    /** 没配置时：单平台 + LLM_MODEL → 一个 chat 别名 */
     private static Snapshot bootstrap(long now) {
         String provider = LlmProviders.defaultProviderName();
         String model = AppConfig.get("LLM_MODEL", "deepseek-flash").trim();

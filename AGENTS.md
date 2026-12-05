@@ -99,7 +99,7 @@ src/main/java/com/notelab/
 
 页面守卫只挡「看不见 / 打不开页面」，**接口一直是裸的**：此前 `perm_routes` 里的 `api:*` **只登记、不校验**（全仓唯一的 `WebMvcConfigurer` 只配了 CORS，没有拦截器），能不能调完全取决于「那个 Controller 有没有手写 `isSuperAdmin`」。实测同一个 user 账号：`/api/perm/overview` → 403（手写了）、`/api/c-admin/users` → **200**（能拉到全部 C 端用户）。
 
-现在由 `common/ApiPermInterceptor`（注册到 `/api/**`）+ 规则类 `common/PermGuard` 补齐。
+现在由 `web/ApiPermInterceptor`（注册到 `/api/**`）+ 规则类 `common/PermGuard` 补齐。
 
 **判定顺序**（见 `PermGuard.denyReason`）
 

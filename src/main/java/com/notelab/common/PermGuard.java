@@ -1,6 +1,5 @@
 package com.notelab.common;
 
-import com.notelab.dao.PermDao;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.util.AntPathMatcher;
@@ -10,6 +9,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * 接口级权限门禁：**默认拒绝**（没显式持有权限码就放行？不 —— 一律拦下）。
@@ -144,12 +144,18 @@ public final class PermGuard {
 
     private static final AntPathMatcher MATCHER = new AntPathMatcher();
 
-    /** 已登记的 api 路径 pattern（含 {var}），懒加载 + 启动时由 {@link PermService} 显式刷新 */
+    /** 已登记的 api 路径 pattern（含 {var}），懒加载 + 启动时由 PermService 显式刷新 */
     private static volatile List<String> apiPatterns;
     /** 其中「仅超管」的那些（perm_routes.super_only=1）：**一律不给非超管**，哪怕角色持有该权限码 */
     private static volatile Set<String> superOnlyPatterns = Set.of();
+    /** B 端路由数据源（由 Bootstrap 注入，保持 common 包零 dao 依赖） */
+    private static volatile Supplier<List<Map<String, Object>>> routeSupplier = List::of;
 
     private PermGuard() {}
+
+    public static void setRouteSupplier(Supplier<List<Map<String, Object>>> supplier) {
+        routeSupplier = supplier == null ? List::of : supplier;
+    }
 
     /** 该 api 路径是否属受限（精确等于该前缀，或位于其下；避免误伤 /api/ui-configuration 这类未来路径） */
     public static boolean isRestricted(String apiPath) {
@@ -182,7 +188,7 @@ public final class PermGuard {
             // ⚠️ 只加载 side='b'：C 端接口（/api/c/**）归 CPermGuard 管，
             //    混进来虽然被下面的 C_ENDPOINT_PREFIX 豁免挡着、行为不变，
             //    但会让「B 端门禁认识哪些接口」这件事变得含糊（日志里也会数错）。
-            for (Map<String, Object> r : PermDao.listRoutes(PermSide.B)) {
+            for (Map<String, Object> r : routeSupplier.get()) {
                 if (!"api".equals(String.valueOf(r.get("kind")))) continue;
                 String p = String.valueOf(r.get("path"));
                 if (p == null || p.isEmpty()) continue;
