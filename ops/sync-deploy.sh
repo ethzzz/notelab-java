@@ -355,6 +355,9 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
 
 sync_one() {
   local repo=$1 dir="$REPO_ROOT/$1"
+  if [ "$repo" = ai-lab ]; then
+    dir="$ROOT/$repo"
+  fi
   log "=== $repo ==="
   [ -d "$dir/.git" ] || die "$dir 不是 git 工作副本"
   cd "$dir"
