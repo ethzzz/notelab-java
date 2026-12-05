@@ -161,7 +161,7 @@ public class CTrackController {
         if (!ID16.matcher(anonId).matches()) {
             return ResponseEntity.status(400).body(Map.of("error", "anon_id 非法"));
         }
-        int merged = AnalyticsDao.backfillUser(anonId, CAuthUtil.userId(user), EventRecorder.BACKFILL_WINDOW_MIN);
+        int merged = EventRecorder.backfillUser(anonId, CAuthUtil.userId(user));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", true);
         out.put("merged", merged);

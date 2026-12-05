@@ -285,7 +285,7 @@ public class CanvasController {
         if (userId == asLong(row.get("created_by"), -1L)) {
             return bad("创建者本身就是画布所有者，无需再邀请");
         }
-        Map<String, Object> target = UserDao.getUserById(userId);
+        Map<String, Object> target = PermService.getUserById(userId);
         if (target == null) return ResponseEntity.status(404).body(Map.of("error", "账户不存在"));
         if (PermService.ROLE_ADMIN.equals(String.valueOf(target.get("role")))) {
             return bad("超级管理员对所有画布已有全部权限，无需邀请");

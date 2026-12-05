@@ -1,6 +1,7 @@
 package com.notelab.controller;
 
 import com.notelab.dao.CommunityDao;
+import com.notelab.service.CommunityBoardService;
 import com.notelab.service.CommunitySeedService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
@@ -82,7 +83,7 @@ public class CommunityAdminController {
             return bad("slug 只能是 2-49 位小写字母/数字/短横线，且以字母或数字开头");
         }
         if (name.isEmpty() || name.length() > 50) return bad("板块名必填，最长 50 字符");
-        if (CommunityDao.getBoardBySlug(slug) != null) {
+        if (CommunityBoardService.findBySlug(slug) != null) {
             return ResponseEntity.status(409).body(Map.of("error", "slug 已被占用"));
         }
         long id = CommunityDao.createBoard(slug, name,
@@ -106,7 +107,7 @@ public class CommunityAdminController {
         String slug = req.slug == null ? null : req.slug.trim().toLowerCase();
         if (slug != null) {
             if (!SLUG_RE.matcher(slug).matches()) return bad("slug 格式不合法");
-            Map<String, Object> other = CommunityDao.getBoardBySlug(slug);
+            Map<String, Object> other = CommunityBoardService.findBySlug(slug);
             if (other != null && ((Number) other.get("id")).longValue() != id) {
                 return ResponseEntity.status(409).body(Map.of("error", "slug 已被其他板块占用"));
             }
@@ -152,7 +153,7 @@ public class CommunityAdminController {
         long off = Math.max(offset, 0);
         long boardId = 0;
         if (board != null && !board.isBlank()) {
-            Map<String, Object> b = CommunityDao.getBoardBySlug(board.trim());
+            Map<String, Object> b = CommunityBoardService.findBySlug(board.trim());
             if (b == null) return ResponseEntity.status(404).body(Map.of("error", "板块不存在"));
             boardId = ((Number) b.get("id")).longValue();
         }
@@ -185,7 +186,7 @@ public class CommunityAdminController {
         if (md.isEmpty()) return bad("正文不能为空");
         if (md.length() > BODY_MAX) return bad("正文最长 " + BODY_MAX + " 个字符");
 
-        Map<String, Object> board = CommunityDao.getBoardBySlug(nz(req.board_slug).trim());
+        Map<String, Object> board = CommunityBoardService.findBySlug(nz(req.board_slug).trim());
         if (board == null) return bad("板块不存在");
         long id = CommunityDao.createPost(((Number) board.get("id")).longValue(), 0,
                 title, md, CommunityController.stripMarkdown(md), "none", "");
@@ -213,7 +214,7 @@ public class CommunityAdminController {
 
         long boardId = ((Number) cur.get("board_id")).longValue();
         if (req.board_slug != null && !req.board_slug.isBlank()) {
-            Map<String, Object> b = CommunityDao.getBoardBySlug(req.board_slug.trim());
+            Map<String, Object> b = CommunityBoardService.findBySlug(req.board_slug.trim());
             if (b == null) return bad("板块不存在");
             boardId = ((Number) b.get("id")).longValue();
         }

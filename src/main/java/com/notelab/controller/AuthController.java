@@ -58,7 +58,7 @@ public class AuthController {
         // ⚠️ 这里从 `u == null || !verify(...)` 的短路拆成了两个 if：**响应与拆分前逐字节相同**
         //    （都是同一句 401），拆开只是为了让审计能区分「没这个人」与「密码错」——
         //    那个区分只进 login_audit，**绝不进响应**（否则等于送人一个用户名枚举接口）。
-        Map<String, Object> u = UserDao.getUserByUsername(req.username.trim());
+        Map<String, Object> u = PermService.getUserByUsername(req.username.trim());
         if (u == null) {
             LoginAudit.record("b", request, req.username, null, LoginAudit.NO_SUCH_USER);
             return ResponseEntity.status(401).body(Map.of("error", "用户名或密码错误"));

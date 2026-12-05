@@ -163,7 +163,7 @@ public class CAdminController {
     public ResponseEntity<Map<String, Object>> listGroups(HttpServletRequest request) {
         Map<String, Object> me = AuthUtil.user(request);
         if (me == null) return AuthUtil.unauth();
-        List<Map<String, Object>> items = CUserDao.listGroupsWithCount();
+        List<Map<String, Object>> items = PermService.listCGroupsWithCount();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("items", items);
         body.put("total", items.size());
@@ -275,7 +275,7 @@ public class CAdminController {
         Map<String, Object> me = AuthUtil.user(request);
         if (me == null) return AuthUtil.unauth();
         List<Map<String, Object>> groups = new ArrayList<>();
-        for (Map<String, Object> g : CUserDao.listGroupsWithCount()) {
+        for (Map<String, Object> g : PermService.listCGroupsWithCount()) {
             Map<String, Object> row = new LinkedHashMap<>(g);
             row.put("route_codes", PermService.cGroupRouteCodes(String.valueOf(g.get("code"))));
             groups.add(row);

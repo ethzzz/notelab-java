@@ -175,7 +175,7 @@ public class BlogContentController {
         if (node == null) return ResponseEntity.status(400).body(Map.of("error", "请求体不是合法 JSON"));
         if (!node.has("draft")) return ResponseEntity.status(400).body(Map.of("error", "缺少 draft 字段"));
         boolean draft = node.get("draft").asBoolean();
-        if (BlogDeployDao.countActiveDeploys() > 0) return busyDeploy();
+        if (BlogDeployService.activeDeployCount() > 0) return busyDeploy();
         try {
             String title = titleOf(slug);
             Map<String, Object> r = BlogArticleService.setDraft(slug, draft);
@@ -192,7 +192,7 @@ public class BlogContentController {
     @DeleteMapping("/articles/{slug}")
     public ResponseEntity<Map<String, Object>> remove(@PathVariable String slug, HttpServletRequest request) {
         if (AuthUtil.user(request) == null) return AuthUtil.unauth();
-        if (BlogDeployDao.countActiveDeploys() > 0) return busyDeploy();
+        if (BlogDeployService.activeDeployCount() > 0) return busyDeploy();
         try {
             String title = titleOf(slug);
             Map<String, Object> r = BlogArticleService.delete(slug);
@@ -266,7 +266,7 @@ public class BlogContentController {
         out.put("ok", true);
         out.put("latest", BlogDeployDao.latest());
         out.put("active", BlogDeployDao.countActive());
-        out.put("activeDeploys", BlogDeployDao.countActiveDeploys());
+        out.put("activeDeploys", BlogDeployService.activeDeployCount());
         out.put("headCommit", BlogRepoService.headCommit());
         out.put("script", BlogDeployService.deployScript());
         out.put("reindexScript", BlogDeployService.reindexScript());
@@ -403,7 +403,7 @@ public class BlogContentController {
      */
     private static ResponseEntity<Map<String, Object>> write(HttpServletRequest request, JsonNode node,
                                                              boolean update) {
-        if (BlogDeployDao.countActiveDeploys() > 0) return busyDeploy();
+        if (BlogDeployService.activeDeployCount() > 0) return busyDeploy();
         try {
             BlogArticleService.Plan plan = BlogArticleService.plan(node);
             if (!plan.ready()) {

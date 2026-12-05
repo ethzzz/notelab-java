@@ -240,7 +240,7 @@ public final class PermService {
         List<String> all = CPermDao.allCRouteCodes();
         if (all.isEmpty()) return;   // C 端路由表还没建起来（首启时序）→ 这次不动，下次启动补
         int seeded = 0;
-        for (Map<String, Object> g : CUserDao.listGroupsWithCount()) {
+        for (Map<String, Object> g : listCGroupsWithCount()) {
             String code = String.valueOf(g.get("code"));
             if (code == null || code.isEmpty()) continue;
             if (!CPermDao.groupRouteCodes(code).isEmpty()) continue;
@@ -488,6 +488,11 @@ public final class PermService {
     }
 
     // ---------- C 端用户组路由（与 B 端角色组完全分离） ----------
+
+    /** C 端用户组及各组成员数。 */
+    public static List<Map<String, Object>> listCGroupsWithCount() {
+        return CUserDao.listGroupsWithCount();
+    }
 
     /** C 端用户组持有的权限码。ArchGuard 收敛：controller 不再直调 CPermDao */
     public static List<String> cGroupRouteCodes(String groupCode) {

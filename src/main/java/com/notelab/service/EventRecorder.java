@@ -106,13 +106,18 @@ public final class EventRecorder {
         try {
             String anonId = headerId(request, H_ANON);
             if (anonId != null) {
-                int n = AnalyticsDao.backfillUser(anonId, userId, BACKFILL_WINDOW_MIN);
+                int n = backfillUser(anonId, userId);
                 if (n > 0) log.info("埋点身份回填：anon={} → user={}，{} 条", anonId, userId, n);
             }
         } catch (Exception e) {
             log.debug("埋点身份回填失败（已忽略）：{}", e.toString());
         }
         record(app, event, userId, request, props);
+    }
+
+    /** 将当前账号最近的游客事件归并，返回更新条数。 */
+    public static int backfillUser(String anonId, long userId) {
+        return AnalyticsDao.backfillUser(anonId, userId, BACKFILL_WINDOW_MIN);
     }
 
     /** 便捷重载：无 props */

@@ -60,7 +60,7 @@ public final class CommunitySeedService {
             return out;
         }
 
-        Map<String, Object> board = CommunityDao.getBoardBySlug(BOARD_SLUG);
+        Map<String, Object> board = CommunityBoardService.findBySlug(BOARD_SLUG);
         if (board == null) {
             out.put("ok", false);
             out.put("message", "缺少 " + BOARD_SLUG + " 板块，无法导入");

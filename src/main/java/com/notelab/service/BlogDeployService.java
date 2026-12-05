@@ -113,6 +113,11 @@ public final class BlogDeployService {
     // 触发
     // ==================================================================================
 
+    /** 当前排队或运行中的部署任务数。 */
+    public static int activeDeployCount() {
+        return BlogDeployDao.countActiveDeploys();
+    }
+
     /**
      * 建一条部署任务并入队。
      *
@@ -120,7 +125,7 @@ public final class BlogDeployService {
      * @return {@code {ok:true, jobId, status, commit, script}}；被拒时 {@code {ok:false, reason}}
      */
     public static Map<String, Object> trigger(Long userId, String userName, String kind, String verifyPath) {
-        int active = BlogDeployDao.countActiveDeploys();
+        int active = activeDeployCount();
         if (active > 0 || POOL.getActiveCount() > 0 || !POOL.getQueue().isEmpty()) {
             return Map.of("ok", false, "reason", "已经有一个部署在跑（或排队中），等它结束再试",
                     "active", active);
