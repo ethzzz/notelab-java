@@ -40,28 +40,30 @@ ssh myapp "/root/Notelab/notelab-java/ops/sync-deploy.sh notelab-java"
   或直接 `ops\sync.cmd notelab-b`（**唯一**的 Windows 兜底入口，它自己去找 Git Bash）。
   不要再加 `.ps1`/多个 `.cmd`：执行策略会拦 `.ps1`，而多一套入口就是多一份要同步维护的逻辑。
 - **`ops/sync-deploy.sh` 这个脚本本身就在本仓**（`E:\code\NoteLab\notelab-java\ops\sync-deploy.sh`），服务器执行的是仓内副本；改它要走「本地改 → push → 对 `notelab-java` 同步」自己这套流程。
-- 脚本只在**有变更**时构建；仅文档变更自动跳过（强制构建加 `--build`）；**构建失败不会重启服务**，老进程继续服务。
+- 脚本只在有代码变更时构建。Java 分支先停进程，再构建运行路径下的 JAR，构建失败时会尝试重新启动。
 - Maven 镜像已配在 `/root/.m2/settings.xml`，**不要改镜像**。
-- 本机（Windows）不要指望 `mvn` 能跑：shell 环境不完整，构建统一在服务器执行（由上述同步脚本代劳）。
+- 本机有 Java 17 和 Maven 时先跑 `mvn test` 和 `mvn package`，服务器发布走上述带锁脚本。
 - 改完必须 curl 自验并把结果记进 `PROGRESS.md`。
-- ⚠️ **本服务没有 `/api/health`**（`src/` 全量检索无此端点，请求它只会拿到 `{"detail":"Not Found"}`，别据此误判服务未启动）。探活用 `/api/menu`，**返回 401 即正常**（未带会话）；`ops/daily-iteration/daily-check.py` 也是这么探的（接受 200/401/403）。
+- 进程探活用未登录的 `/api/menu`，返回 401 即正常。`/api/health/llm` 单独反映模型上游可用性。
 
 ## 代码结构与约定
-```
+
+```text
 src/main/java/com/notelab/
-├── common/   10 个（含 RowUtil、AppConfig）
-├── controller/ 26 个
-├── dao/      15 个（静态门面 DAO：全部 public static 方法）
-├── infra/     2 个（QwenClient、QwenKeys）
-├── mapper/   21 个（MyBatis-Plus Mapper）
-├── model/    23 个（含 model/entity）
-├── scheduler/ 1 个（TranslateScheduler —— 每日翻译 0 点激活）
-└── service/   6 个
+    common/      公共配置、会话与权限规则（AppConfig、Session、PermGuard、CPermGuard）
+    controller/  HTTP 入口与请求校验
+    dao/         静态持久层门面
+    infra/       模型平台、注册表、凭据轮换和传输
+    mapper/      MyBatis-Plus Mapper
+    model/       菜单、页面路由、内置数据加载与 model/entity
+    scheduler/   定时任务（含 TranslateScheduler）
+    service/     业务服务（含 LlmGateway、PermService）
+    web/         WebConfig 与 ApiPermInterceptor
 ```
 
-- **持久层契约（改动时的硬约束）**：MyBatis-Plus + **静态门面 DAO + `RowUtil` 的 Map 出口**。上游（controller/service）拿到的始终是 `Map<String,Object>`，不是实体对象。当初从手写 JDBC 迁移时就是靠这条「上游零改动」完成的，**不要顺手把它重构成返回实体的风格**。
-- `application.properties` 关了静态资源映射并开了 `throw-exception-if-no-handler-found`，为的是让未匹配路径返回与 FastAPI 一致的 `{"detail":"Not Found"}`——**别关掉**。
-- 错误响应格式、字段命名一律对齐 FastAPI 原版（`@RestControllerAdvice` 统一处理）。
+- 持久层使用 MyBatis-Plus、静态 DAO 门面和 `RowUtil` 的 Map 出口。控制器优先复用已有服务，实体留在持久层。
+- 内置学习数据位于 `src/main/resources/learning/`。运行方案首次使用时加载，课程仅在数据库课程缺省时加载。
+- `application.properties` 关闭静态资源映射以兼容旧版的 404 格式。异常处理由 `@RestControllerAdvice` 统一收敛。
 
 ## 配置加载顺序（排查配置问题先看这里）
 `AppConfig` 的优先序：**进程环境变量 > 本目录 `.env` > `/root/notelab/.env` > 代码默认值**。
@@ -69,18 +71,18 @@ src/main/java/com/notelab/
 ⚠️ `.env` 是按**进程 cwd** 相对加载的（`Paths.get(".env")`）。所以用 jshell 之类的方式直连测试时，**必须先 `cd /root/Notelab/notelab-java`**，否则只会加载到 Python 版那份 `.env`（典型症状：候选 key 数量不对）。
 
 ## LLM 调用
-- `infra/QwenClient`（`complete` 非流式 / `streamChat` 流式）+ `infra/QwenKeys`（多 key 轮换）。
-- 网关为 OpenAI 兼容协议，靠 `QWEN_BASE_URL` / `QWEN_MODEL` / `QWEN_API_KEYS`（逗号分隔）三个环境变量定位。
-- key 失效判定在 `QwenKeys.unusableReason(status, body)`：**401 无效 / 429 配额耗尽 / 403 无该模型权限**，命中即 `markUnusable` 换下一把；标记 30 分钟后自动重试。新增判定请扩展这个方法，不要在调用方散写判断。
-- 换 key **无需改代码**：改 `/root/Notelab/notelab-java/.env` 的三个变量 → `pm2 restart notelab-java`（进程内的不可用标记随重启清空）。
+
+- 调用入口是 `service/LlmGateway`，提供同步、流式和单轮工具调用。`infra/OpenAiCompatTransport` 负责 OpenAI 兼容协议。
+- `LlmProviders` 从 `LLM_PROVIDERS`、`LLM_<平台>_BASE_URL` 和 `LLM_<平台>_API_KEYS` 读取多平台配置。单平台使用 `LLM_BASE_URL`、`LLM_API_KEYS` 和 `LLM_MODEL` 引导。`ModelRegistry` 读取 `ui_config.llm_models` 中的别名和允许清单。
+- `KeyRing.unusableReason(status, body)` 统一处理 401、配额耗尽的 429 和模型权限不足的 403。凭据按平台轮换，冷却 30 分钟。换 key 时更新服务器仓目录的 `.env` 并重启服务。
 
 ## 双身份体系（别混淆）
 | 端 | 用户表 | 会话机制 |
 |---|---|---|
 | B 端（管理台） | `users` | Cookie `notelab_session`（HMAC，与 Python 版兼容） |
-| C 端（玩家端） | `c_users` / `c_user_groups` | 4 段 token `c.<uid>.<exp>.<sig>`，Cookie `notelab_c_session` |
+| C 端（玩家端） | `c_users` / `c_user_groups` | 5 段 token `c.<uid>.<exp>.<ver>.<sig>`，Cookie `notelab_c_session` |
 
-两端**互不互认**（已对抗验证）。同名数字 uid 在两端的数据必须隔离（`trpg_playthroughs.scope` 区分 `b`/`c`）。C 端用户由 B 端通过 `/api/c-admin/*` 管理。另有一个旁路端点 `GET /api/auth/verify`（供 nginx `auth_request` 给 ai-lab 做 SSO 门禁，200 时透传 `X-Auth-User`）。
+两端**互不互认**（已对抗验证）。同名数字 uid 在两端的数据必须隔离（`trpg_playthroughs.scope` 区分 `b`/`c`）。C 端用户由 B 端通过 `/api/c-admin/*` 管理。另有一个旁路端点 `GET /api/auth/verify`。AI Lab 的 SSO 只接受 C 端会话，成功时返回 X-Auth-User。
 
 ## 新增后台页面：必须同时改两处常量（否则菜单不出现）
 菜单**不来自前端页面目录、不来自数据库**，B 端侧边栏的唯一来源是 Java 硬编码常量树 `model/MenuTree.java` 的 `MENUS`；`/ui` 界面配置只能覆盖**已有 key** 的 name/icon，**没有新增菜单节点的能力**。而"能否分配给角色"由另一份常量决定：`model/PageRoutes.java` 的 `PAGE_ROUTES` → `PermService.registerAllRoutes` 启动时 upsert 成 `page:<path>` 进 `perm_routes` → `/api/menu` 的 `buildNodes` 按 `allowed` 过滤叶子、剪掉空分组。
@@ -99,22 +101,22 @@ src/main/java/com/notelab/
 
 页面守卫只挡「看不见 / 打不开页面」，**接口一直是裸的**：此前 `perm_routes` 里的 `api:*` **只登记、不校验**（全仓唯一的 `WebMvcConfigurer` 只配了 CORS，没有拦截器），能不能调完全取决于「那个 Controller 有没有手写 `isSuperAdmin`」。实测同一个 user 账号：`/api/perm/overview` → 403（手写了）、`/api/c-admin/users` → **200**（能拉到全部 C 端用户）。
 
-现在由 `web/ApiPermInterceptor`（注册到 `/api/**`）+ 规则类 `common/PermGuard` 补齐。
+web/WebConfig 将 web/ApiPermInterceptor 注册到 /api/**。B/C 端规则由 common/PermGuard 和 common/CPermGuard 分别处理，规则数据源由 Bootstrap 装配。
 
 **判定顺序**（见 `PermGuard.denyReason`）
 
 | 序 | 条件 | 结果 | 为什么 |
 |---|---|---|---|
 | 1 | `OPTIONS` | 放行 | 拦下会让跨域调用全灭 |
-| 2 | 未登录 / 非 B 端会话 | 放行 | 本次**只隔离已持有 B 端会话**的用户；C 端与匿名沿用各 Controller 自有判断 |
+| 2 | 未登录 / C 端会话 | 匿名交由 Controller，C 端检查用户组权限 | 只检查 C 端接口，未配置组权限时沿用既有放行规则 |
 | 3 | `super_admin` | 放行 | 与菜单树 `allowedPagePaths` 同口径（超管在 `perm_role_routes` 里是 0 行，权限不靠数据） |
 | 4 | `/api/c/**` | 放行 | C 端是另一套身份体系 |
 | 5 | `login/logout/me/register/auth/verify/menu` | 放行 | 会话基础；自身安全由 Controller 的 `unauth()` 保证 |
-| 6 | 其余 | **没有对应 `api:<pattern>` 就 403** | 路由表里查不到也算未登记 → 同样拒绝 |
+| 6 | 其余 B 端接口 | 已加载路由表时，缺少对应 api:<METHOD>:<pattern> 或 api:ANY:<pattern> 授权返回 403 | 按 HTTP 方法分别授权 |
 
 路径匹配用 `AntPathMatcher`，**越具体的 pattern 优先**（`/api/perm/roles/{code}` 胜过 `/api/perm/roles`）。
 
-**受限清单**（`PermGuard.RESTRICTED_PREFIXES`，只给 super_admin）：`/api/perm`、`/api/c-admin`、`/api/ui-config`。
+超管专用前缀以 PermGuard.RESTRICTED_PREFIXES 为准，公开端点以 PermGuard.PUBLIC_PREFIXES 为准。
 ⚠️ `/api/c-admin` 名字像 C 端，实际是 **B 端管理员管理 C 端用户**，别因为 `c` 开头就放进 C 端豁免。
 
 **三个操作性事实**
@@ -132,9 +134,7 @@ src/main/java/com/notelab/
 ⚠️ 历史 role 里的 `page:/spire-editor` 行会**自然失效**（不在 `PAGE_ROUTES` → 不再开通任何路径），非超管角色需到
 `/user/roles` 重新勾选这 6 条。
 
-⚠️ **这层不是安全边界**（`(admin)` 组无 middleware）：它拦的是「直接敲 URL 误入页面」，
-**不拦「绕过 UI 直调接口」** —— `/api/c-admin/*` 仍只要求 B 端登录、不要求超管。
-需要真正的边界时得在服务端加校验。（2026-09-25 前这里写的是"B 端没有页面级守卫"，那个说法已过时。）
+页面守卫负责界面导航，接口权限由后端拦截器与 Controller 校验。
 
 ## 爬塔尖塔内容的存储与发布：一个 `spire` 键、两组快照
 
@@ -168,19 +168,13 @@ C 端 `public/spire` 下的真实文件。后端与 C 端同机部署，于是�
 ⚠️ **`Map.of(...)` 最多 10 组键值**（20 个参数）：`KIND_BY_EXT` 原来有 11 组，
 报错是 `no suitable method found for of(...)` 而不是"参数太多"，很容易看错。条目一多就用构造器去填。
 
-## 一个容易「误修」的约定
-`QwenClient.ModelHttpException` **故意不覆写 `getMessage()`**，只提供 `messageFull()`（完整响应体）与 `messageShort()`（精简原因）。所有捕获点都必须显式选一个并注意语义差异：
+## 模型错误响应
 
-| 捕获点 | 用法 |
-|---|---|
-| `ArenaController` | `messageShort()` |
-| `ExtractController` / `RagController` / `ToolboxController` / `TrpgController` | `messageFull()` |
-
-若改用它继承来的 `getMessage()`，前端会拿到 `null`。（2026-09-25 已逐处核对：现有 5 个捕获点全部正确，此处记录是为了避免后人把它当缺陷去"修"。）
+`infra/LlmException` 的 `getMessage()` 返回状态码摘要。`ArenaController` 用 `messageShort()`，上游响应体最多 200 字符。`ExtractController`、`RagController`、`ToolboxController` 和 `TrpgController` 用 `messageFull()`，最多 300 字符。
 
 ## 纪律与禁区
 - **共享 MySQL = 生产数据**：任何 DROP / DELETE / 改表结构前先 `mysqldump` 备份。对共享表（尤其 `ui_config`）的写操作就是生产操作。
-- 密钥只在服务器 `/etc/environment` 与 `/root/Notelab/notelab-java/.env`，**严禁硬编码或提交**。`.env` 已在 `.gitignore`；含密钥的备份文件要放到仓库外（如 `/root/env-backups/`，chmod 600）。
+- 模型密钥维护在服务器的 notelab-java/.env。进程环境变量会覆盖文件配置，密钥备份放在仓库外。
 - **不动** `/root/notelab`（Python 版源码，只作历史参考）、`/root/myapp`（旧前端）。
 - `ops/daily-iteration/` 下的巡检与备份脚本是每日机制的**权威副本**，cron 直接执行仓内脚本，改脚本即改生产行为。
 
