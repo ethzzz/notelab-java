@@ -86,7 +86,7 @@ public final class CPermGuard {
      * <p>⚠️ 判定必须在 {@code hits} **之前**返回（与 {@link #C_SELF_PREFIXES} 同一位置）：
      * 这些路径也是被 SpringMVC 采集登记进 perm_routes 的，走到下面就会因为「组里没这个码」而 403。
      */
-    private static final List<String> C_MEMBER_PREFIXES = List.of("/api/c/community/");
+    private static final List<String> C_MEMBER_PREFIXES = List.of("/api/c/community/", "/api/c/brain/");
 
     private static final AntPathMatcher MATCHER = new AntPathMatcher();
 
