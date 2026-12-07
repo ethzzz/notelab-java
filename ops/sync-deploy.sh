@@ -285,6 +285,26 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
       if printf '%s\n' "$changed" | grep -qE '^(apps/play/|packages/shared/|package(-lock)?\.json$|tsconfig\.json$)'; then
         log "  apps/play 或 packages/shared 有变更 → 构建并重启独立应用 notelab-play"
         run_next_release notelab-play "http://127.0.0.1:3011/play/spire" apps/play
+      fi
+      # 2026-12-07：@notelab/dashboard（react-konva + Three.js，纯静态双 HTML：mask.html + controller.html）。
+      # 不启独立 Node/pm2 进程，构建后发布到 /var/www/app-dashboard，由 nginx location ^~ /app-dashboard/ 服务。
+      if [ "$BUILD" = force ] || printf '%s\n' "$changed" | grep -qE '^(apps/dashboard/|package(-lock)?\.json$)'; then
+        log "  apps/dashboard 有变更 → 构建并发布静态产物到 /var/www/app-dashboard"
+        run_build "notelab-dashboard" "npm run build -w @notelab/dashboard"
+        if [ "$DRY_RUN" = 1 ]; then
+          log "  [dry-run] 跳过 /var/www/app-dashboard 发布"
+        else
+          local ts bak
+          ts=$(date +%Y%m%d-%H%M%S)
+          bak="/root/backups/app-dashboard-static-$ts"
+          if [ -d /var/www/app-dashboard ]; then
+            cp -a /var/www/app-dashboard "$bak" || die "备份 /var/www/app-dashboard 失败，已中止发布"
+          fi
+          rm -rf /var/www/app-dashboard && mkdir -p /var/www/app-dashboard
+          cp -a apps/dashboard/dist/. /var/www/app-dashboard/ || die "回填 apps/dashboard/dist 失败（旧版备份：$bak）"
+          chmod -R a+rX /var/www/app-dashboard
+          log "  已发布到 /var/www/app-dashboard（双入口：mask.html / controller.html）"
+        fi
       fi ;;
     notelab-b)
       npm_install_if_needed "$changed"
