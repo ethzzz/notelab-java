@@ -35,7 +35,8 @@ public final class MenuTree {
                             menu("spire-balance", "难度配置", "⚖️", "/spire-editor/balance", true),
                             menu("spire-assets", "素材资源", "🧩", "/spire-editor/assets", true),
                             menu("spire-map", "地图生成", "🗺️", "/spire-editor/map", true),
-                            menu("spire-access", "角色授权", "👥", "/spire-editor/access", true))),
+                            menu("spire-access", "角色授权", "👥", "/spire-editor/access", true),
+                            menu("spire-agent", "AI 数值工坊", "🤖", "/spire-editor/agent", true))),
                     // 摸金行动（Loot Raid）：搜刮撤离类 H5，内容全部后台配置（见 LootContentController）。
                     // 与 gc_spire 同构：6 个子页，路由同样登记在 PageRoutes.PAGE_ROUTES（漏登记会被 RBAC 过滤）。
                     // ⚠️ rarities 放在**第一位**：它是其余几页的字典（档位/颜色/每格基准价都由它定义），
