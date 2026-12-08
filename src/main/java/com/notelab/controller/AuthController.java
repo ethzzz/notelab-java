@@ -28,6 +28,8 @@ public class AuthController {
 
     /** X-Auth-Purpose 取值：ai-lab 门禁（nginx /_ailab_auth 注入） */
     private static final String PURPOSE_AILAB = "ailab";
+    /** X-Auth-Purpose 取值：仅 B 端超级管理员门禁（nginx /_admin_super_auth 注入） */
+    private static final String PURPOSE_SUPER_ADMIN = "super_admin";
 
     public static class AuthReq {
         public String username;
@@ -180,6 +182,19 @@ public class AuthController {
             return ResponseEntity.ok()
                     .header("X-Auth-User", "c:" + AuthUtil.userId(cUser))
                     .body(Map.of("ok", true, "scope", "c", "id", cUser.get("id")));
+        }
+
+        // 仅 B 端超级管理员门禁（如 /app-dashboard/ 静态资源防直链绕过）：
+        // 未登录 → 401（nginx 跳 /admin/login）；非超管 → 403（nginx 直接拒绝）。
+        if (PURPOSE_SUPER_ADMIN.equals(purpose)) {
+            Map<String, Object> bUser = AuthUtil.user(request);
+            if (bUser == null) return AuthUtil.unauth();
+            if (!PermService.isSuperAdmin(bUser)) {
+                return ResponseEntity.status(403).body(Map.of("error", "仅超级管理员可访问"));
+            }
+            return ResponseEntity.ok()
+                    .header("X-Auth-User", "b:" + AuthUtil.userId(bUser))
+                    .body(Map.of("ok", true, "scope", "b", "role", "super_admin", "id", bUser.get("id")));
         }
 
         // 其余用途（含画布 WS 握手，不带 X-Auth-Purpose）：B 端优先、C 端回落

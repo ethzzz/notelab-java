@@ -85,7 +85,8 @@ public final class PermGuard {
             "/blog-articles",   // 文章记录：全站文章的浏览数与改动记录，属经营数据
             "/blog-deploy",     // 部署状态：能触发一次线上构建，等于能改线上内容
             "/llm-usage",       // 模型用量：大模型费用与每日限额（能改限额 = 能决定烧多少钱）
-            "/llm-platforms"    // 模型与平台：能改别名/可选清单 = 能换掉所有人用的模型
+            "/llm-platforms",   // 模型与平台：能改别名/可选清单 = 能换掉所有人用的模型
+            "/app-dashboard"    // 运动仪表盘（超管专属：与 nginx /_admin_super_auth 双层门禁对应）
     );
 
     /** 该页面路径是否仅超管可用 */

@@ -26,6 +26,8 @@ public final class PageRoutes {
             new String[]{"/analytics", "数据看板"},
             new String[]{"/stress-test", "接口压测"},
             new String[]{"/lowcode", "低代码平台"},
+            // 运动仪表盘（超管专属：PermGuard.SUPER_ONLY_PAGES + nginx auth_request 门禁）
+            new String[]{"/app-dashboard", "工具·运动仪表盘"},
             // B/C 拆分 P6：/trpg/play、/vs、/spire 游玩页已移至 C 端，从 B 端页面路由表移除
             new String[]{"/trpg/gen", "生成剧本"},
             // 文档管理（2026-10-18，与 MenuTree.g_docs 一一对应）：文档编辑 / 笔记 / PRD 管理。

@@ -61,6 +61,8 @@ public final class MenuTree {
                     menu("tools", "AI工具库", "🔧", "/tools", true),
                     menu("stress-test", "接口压测", "🔥", "/stress-test", true),
                     menu("lowcode", "低代码平台", "🧱", "/lowcode", true),
+                    // 运动仪表盘（仅超管，见 PermGuard.SUPER_ONLY_PAGES + nginx /_admin_super_auth 硬门禁）
+                    menu("app-dashboard", "运动仪表盘", "🏎️", "/app-dashboard", true),
                     menu("image", "文生图", "🎨", "/image", false),
                     menu("audio", "语音转文字", "🎤", "/audio", false))),
             // 文档管理（2026-10-18）：文档编辑 / 笔记从「工具箱」移出，与新增的 PRD 管理并成一组。
