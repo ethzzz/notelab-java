@@ -1,12 +1,11 @@
 package com.notelab.service;
 
-import com.notelab.service.LlmGateway;
-
 import com.fasterxml.jackson.databind.JsonNode;
-import com.notelab.common.AppConfig;
 import com.notelab.common.JsonSanitizer;
 import com.notelab.common.JsonUtil;
 import com.notelab.dao.TranslateDao;
+import com.notelab.infra.LlmException;
+import com.notelab.infra.LlmHealth;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -18,7 +17,7 @@ import java.util.Set;
 
 /**
  * 每日英语翻译练习 · 业务逻辑层（C/B 两端共用）：
- *  - 大模型判分（非流式 QwenClient.complete，只输出 JSON 对象）
+ *  - 大模型判分（非流式 LlmGateway.chat，只输出 JSON 对象）
  *  - 大模型批量生成句子（只输出 JSON 数组）
  *  - 中文文本切句（批量导入）
  *  - 当日内容组装（组 + 句子 + 当前用户既有提交回填）
@@ -88,15 +87,20 @@ public final class TranslateService {
      */
     public static Grade grade(String zh, String en, String ref) throws GradeException {
         if (!LlmGateway.available()) throw new GradeException("未配置大模型（见「系统管理 → 模型与平台」）");
+        String alias = LlmGateway.translateAlias();
         String userPrompt = "中文原句：\n" + zh + "\n\n"
                 + "学生的英文译文：\n" + en + "\n\n"
                 + ((ref == null || ref.isBlank()) ? "参考译文：（无，请自行判断译法合理性）\n\n" : "参考译文（仅供对照，不是唯一标准）：\n" + ref + "\n\n")
                 + "请按系统提示的 JSON 结构输出批改结果：";
         String raw;
         try {
-            raw = LlmGateway.chat("chat",
+            raw = LlmGateway.chat(alias,
                     List.of(Map.of("role", "system", "content", GRADE_SYSTEM),
                             Map.of("role", "user", "content", userPrompt)), 90);
+        } catch (LlmException e) {
+            throw new GradeException("判分失败（路由 " + alias + "）：" + e.messageShort());
+        } catch (LlmUsageService.QuotaExceededException e) {
+            throw new GradeException(e.getMessage());
         } catch (Exception e) {
             throw new GradeException("判分失败，请重试");
         }
@@ -111,7 +115,7 @@ public final class TranslateService {
             List<Map<String, Object>> errors = parseErrors(node.path("errors"));
             if (accurate) errors = List.of();
             return new Grade(accurate, score, JsonSanitizer.truncate(corrected, 500), explanation,
-                    JsonUtil.write(errors), errors, LlmGateway.defaultModelId());
+                    JsonUtil.write(errors), errors, alias);
         } catch (Exception e) {
             throw new GradeException("判分失败，请重试");
         }
@@ -172,6 +176,7 @@ public final class TranslateService {
     public static List<Generated> generate(String scenario, String prompt, Map<Integer, Integer> counts)
             throws GenerateException {
         if (!LlmGateway.available()) throw new GenerateException("未配置大模型（见「系统管理 → 模型与平台」）");
+        String alias = LlmGateway.translateAlias();
         StringBuilder spec = new StringBuilder();
         for (Map.Entry<Integer, Integer> e : counts.entrySet()) {
             if (e.getValue() == null || e.getValue() <= 0) continue;
@@ -184,9 +189,13 @@ public final class TranslateService {
                 + "请按系统提示的 JSON 数组结构输出，数组元素顺序为 tier 从小到大，每个 tier 内按句子从易到难排列。";
         String raw;
         try {
-            raw = LlmGateway.chat("chat",
+            raw = LlmGateway.chat(alias,
                     List.of(Map.of("role", "system", "content", GEN_SYSTEM),
                             Map.of("role", "user", "content", userPrompt)), 120);
+        } catch (LlmException e) {
+            throw new GenerateException("生成失败（路由 " + alias + "）：" + e.messageShort());
+        } catch (LlmUsageService.QuotaExceededException e) {
+            throw new GenerateException(e.getMessage());
         } catch (Exception e) {
             throw new GenerateException("生成失败，请重试");
         }
@@ -380,8 +389,8 @@ public final class TranslateService {
         totals.put("active_days", active.size());
         totals.put("rate", sumDone == 0 ? 0 : Math.round(sumCorrect * 100.0 / sumDone));
         body.put("totals", totals);
-        // 顺带下发大模型状态，前端不用再单独请求一次
-        body.put("llm", com.notelab.infra.LlmHealth.snapshot());
+        // 顺带下发翻译专用路由的大模型状态，前端不用再单独请求一次
+        body.put("llm", LlmHealth.snapshot(LlmGateway.translateAlias()));
         return body;
     }
 

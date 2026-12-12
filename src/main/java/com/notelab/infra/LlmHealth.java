@@ -8,28 +8,10 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
-/**
- * 大模型可用性探测（带缓存 + 降噪）。
- *
- * <p>背景（2026-09-29 实测）：三处配置里只有两把不同的 key，全部返回 401，于是翻译判分 /
- * toolbox / extract / rag / TRPG 全部静默失效，用户只看到「判分失败，请重试」。
- *
- * <p>本类解决两件事：
- * <ol>
- *   <li>**可用性别每次都去问上游**：探测结果缓存 {@link #TTL_MS}，缓存期内直接返回结论；</li>
- *   <li>**降噪**：只在「可用 ↔ 不可用」状态翻转时打日志。</li>
- * </ol>
- *
- * <p>⚠️ 探测**必须走真实 chat 调用**，不能用 {@code GET /models}：2026-09-30 实测某把 key 对
- * {@code /models} 返回 200（key 有效），但对**所有模型**的 chat 都返回 403 AccessDenied.Unpurchased
- * （没开通）—— 用 /models 判定会得出"可用"的假阳性。
- *
- * <p>探测默认走上层注入的 {@link ProbeRunner}：
- * 好处是 key 轮换与失效标记只在一个地方（{@link KeyRing}），探活也顺带计入用量账本。
- * 代价是探测会生成一小段回答（之前是 {@code max_tokens=1}）——"ping" 的回答只有几十 token，
- * 且有 5 分钟缓存，可以接受。
- */
+/** 缓存按模型别名发起的真实模型探测，供英语练习降级和健康接口使用（不同路由别名独立隔离）。 */
 public final class LlmHealth {
 
     private static final Logger log = LoggerFactory.getLogger(LlmHealth.class);
@@ -37,88 +19,115 @@ public final class LlmHealth {
     private static final long TTL_MS = 5 * 60 * 1000L;
     private static final int PROBE_TIMEOUT_SEC = 10;
 
-    private static volatile Boolean available = null;
-    private static volatile long checkedAt = 0L;
-    private static volatile String reason = "";
+    private static final ConcurrentHashMap<String, ProbeState> STATES = new ConcurrentHashMap<>();
 
-    /** 实际探活回调（由上层注入 LlmGateway::chatModel，消除 infra -> service 反向依赖） */
+    private static final class ProbeState {
+        volatile Boolean available = null;
+        volatile long checkedAt = 0L;
+        volatile String reason = "";
+    }
+
+    /** 实际探活回调（由应用门面注入） */
     @FunctionalInterface
     public interface ProbeRunner {
         String ping(String modelId, int timeoutSec) throws Exception;
     }
 
-    private static volatile ProbeRunner probeRunner;
+    private static volatile ProbeSettings settings = new ProbeSettings(() -> false, "", null);
+
+    private record ProbeSettings(BooleanSupplier configured, String alias, ProbeRunner runner) {}
 
     private LlmHealth() {}
 
-    public static void setProbeRunner(ProbeRunner runner) {
-        probeRunner = runner;
+    public static void configure(BooleanSupplier configured, String alias, ProbeRunner runner) {
+        settings = new ProbeSettings(configured, alias == null ? "" : alias.trim(), runner);
+        STATES.clear();
     }
 
-    private static int configuredKeyCount() {
-        int n = 0;
-        for (LlmProviders.Provider p : LlmProviders.all().values()) {
-            if (p.enabled()) n += p.apiKeys().size();
-        }
-        return n;
-    }
-
-    private static String currentDefaultModelId() {
-        ModelRegistry.Target t = ModelRegistry.resolveAlias(ModelRegistry.defaultAlias());
-        return t == null ? "" : t.modelId();
-    }
-
-    /** 是否配置了至少一把 key（没配就没必要探测，直接判定不可用） */
     public static boolean configured() {
-        return configuredKeyCount() > 0;
+        return settings.configured().getAsBoolean();
     }
 
-    /** 缓存优先的可用性判定；缓存过期才真探测一次 */
+    private static String normalizeAlias(String alias) {
+        String a = alias == null ? "" : alias.trim();
+        return a.isEmpty() ? settings.alias() : a;
+    }
+
+    private static ProbeState stateOf(String alias) {
+        return STATES.computeIfAbsent(alias, k -> new ProbeState());
+    }
+
+    /** 缓存优先的可用性判定（默认别名）；缓存过期才真探测一次 */
     public static boolean available() {
-        Boolean v = available;
-        if (v != null && System.currentTimeMillis() - checkedAt < TTL_MS) return v;
-        return probe().available;
+        return available(settings.alias());
     }
 
-    /** 强制探测并刷新缓存（synchronized：避免并发下重复打上游） */
-    public static synchronized Result probe() {
-        Result r = configured() ? doProbe() : new Result(false, "未配置大模型（见「系统管理 → 模型与平台」）");
-        apply(r.available, r.reason);
-        return r;
+    /** 缓存优先的可用性判定（指定路由别名）；不同别名独立缓存、互不污染 */
+    public static boolean available(String alias) {
+        String key = normalizeAlias(alias);
+        ProbeState st = stateOf(key);
+        Boolean v = st.available;
+        if (v != null && System.currentTimeMillis() - st.checkedAt < TTL_MS) return v;
+        return probe(key).available;
+    }
+
+    /** 强制探测默认别名并刷新缓存 */
+    public static Result probe() {
+        return probe(settings.alias());
+    }
+
+    /** 强制探测指定路由别名并刷新缓存（按别名加锁：避免同别名并发重复打上游，不同别名互不阻塞） */
+    public static Result probe(String alias) {
+        String key = normalizeAlias(alias);
+        ProbeState st = stateOf(key);
+        synchronized (st) {
+            Result r = configured() ? doProbe(key) : new Result(false, "未配置 model-gateway 项目连接");
+            apply(key, st, r.available, r.reason);
+            return r;
+        }
     }
 
     /**
-     * 外部（判分/生成失败）显式标记不可用 —— 缓存期内继续走本地实现，不再打上游，也就不会再刷日志。
+     * 外部（判分/生成失败）显式标记默认别名不可用 —— 缓存期内继续走本地实现，不再打上游。
      */
-    public static synchronized void markDown(String why) {
-        apply(false, why == null ? "" : why);
+    public static void markDown(String why) {
+        markDown(settings.alias(), why);
     }
 
-    private static void apply(boolean ok, String why) {
-        boolean changed = (available == null) || (available.booleanValue() != ok);
-        available = ok;
-        checkedAt = System.currentTimeMillis();
-        reason = why == null ? "" : why;
-        if (!changed) return;
-        if (ok) {
-            log.info("大模型可用性：已恢复可用（model={}）", currentDefaultModelId());
-        } else {
-            log.warn("大模型可用性：不可用（{}）—— 依赖大模型的判分/生成将降级为本地实现，{} 分钟内不再探测",
-                    reason, TTL_MS / 60000);
+    /**
+     * 外部显式标记指定路由别名不可用 —— 只影响该别名，不污染其他路由的健康状态。
+     */
+    public static void markDown(String alias, String why) {
+        String key = normalizeAlias(alias);
+        ProbeState st = stateOf(key);
+        synchronized (st) {
+            apply(key, st, false, why == null ? "" : why);
         }
     }
 
-    private static Result doProbe() {
-        String model = currentDefaultModelId();
+    private static void apply(String model, ProbeState st, boolean ok, String why) {
+        boolean changed = (st.available == null) || (st.available.booleanValue() != ok);
+        st.available = ok;
+        st.checkedAt = System.currentTimeMillis();
+        st.reason = why == null ? "" : why;
+        if (!changed) return;
+        if (ok) {
+            log.info("大模型可用性：已恢复可用（model={}）", model);
+        } else {
+            log.warn("大模型可用性：不可用（model={}，{}）—— 依赖大模型的判分/生成将降级为本地实现，{} 分钟内不再探测",
+                    model, st.reason, TTL_MS / 60000);
+        }
+    }
+
+    private static Result doProbe(String model) {
         try {
-            ProbeRunner runner = probeRunner;
+            ProbeRunner runner = settings.runner();
             if (runner == null) throw new IllegalStateException("模型探测器未初始化");
             runner.ping(model, PROBE_TIMEOUT_SEC);
             log.info("LlmHealth 探测：model={} 可用=true", model);
             return new Result(true, "");
         } catch (LlmException e) {
-            String why = KeyRing.unusableReason(e.status, e.body);
-            if (why == null) why = e.messageFull();
+            String why = e.messageFull();
             log.info("LlmHealth 探测：model={} 可用=false 原因={}（HTTP {}）", model, why, e.status);
             return new Result(false, why, e.status);
         } catch (Exception e) {
@@ -128,17 +137,24 @@ public final class LlmHealth {
         }
     }
 
-    /** 供接口/前端展示的快照：一定会触发一次缓存判定 */
+    /** 供接口/前端展示的快照（默认别名）：一定会触发一次缓存判定 */
     public static Map<String, Object> snapshot() {
-        boolean ok = available();
+        return snapshot(settings.alias());
+    }
+
+    /** 供接口/前端展示的快照（指定路由别名）：一定会触发一次缓存判定 */
+    public static Map<String, Object> snapshot(String alias) {
+        String key = normalizeAlias(alias);
+        boolean ok = available(key);
+        ProbeState st = stateOf(key);
+        long checked = st.checkedAt;
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("available", ok);
         m.put("mode", ok ? "llm" : "local");
-        m.put("reason", reason);
-        m.put("key_count", configuredKeyCount());
-        m.put("model", currentDefaultModelId());
-        m.put("checked_at", checkedAt == 0 ? null
-                : LocalDateTime.ofInstant(Instant.ofEpochMilli(checkedAt), ZoneId.systemDefault()).toString());
+        m.put("reason", st.reason);
+        m.put("model", key);
+        m.put("checked_at", checked == 0 ? null
+                : LocalDateTime.ofInstant(Instant.ofEpochMilli(checked), ZoneId.systemDefault()).toString());
         return m;
     }
 

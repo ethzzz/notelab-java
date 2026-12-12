@@ -1,158 +1,23 @@
-# 大模型层架构（2026-10-20 决策）
+# NoteLab 模型网关接入
 
-> 状态：**设计已定，P1 待实现**（目前生产是"单平台 + 全局一把 key 池"的旧结构）。
-> 目标：调用方只说"我要哪种模型"，**不知道也不关心** key 来自哪个平台；加平台/换模型不改调用代码。
+原 Java 模型门面后面还有本地供应商注册、别名配置和密钥轮换。AI Lab 的聊天、简历、命令和 Agent 分别构造客户端，也持有供应商凭据。两套调度分别更改时，模型清单、探活与实际推理容易出现差异。
 
----
+NoteLab Java 和 AI Lab 通过 `blog-project/model-gateway` 的项目 API 发起模型请求。两者使用独立项目密钥。供应商地址、供应商密钥、真实模型 ID、模型别名和项目授权在网关配置。
 
-## 1. 需求（来自产品侧，原文口径）
-
-1. 现在**只有 DeepSeek 一把 key**，但架构要能容纳后续的 OpenAI / Claude 等平台，**迭代成本要低**。
-2. 后台要能**管理模型与平台**，但**配置阶段不把 API key 放进后台**——key 继续由服务器本地环境变量读取，避免暴露。
-   （若将来后台配 key，必须做到"没有泄露风险"才算数，见 §7。）
-
----
-
-## 2. 现状与三个耦合点（为什么要改）
-
-| 耦合点 | 现状 | 代价（真实事故） |
-|---|---|---|
-| key 是方法参数 | `QwenClient.complete(model, messages, key, timeout)`；Arena/Chat/English×3/Extract/Models/Rag/Toolbox/Trpg/Translate×2 各自 `AppConfig.llmKey()` | 调用方要知道"有 key 这回事"；`/api/models` 曾因单值 key 与列表 key 不同源而 401 |
-| 模型名是裸字符串 | 调用方传 `AppConfig.llmModel()` 或厂商模型名 | 老会话里存的 `qwen3.8-max` 换平台后稳定 400 |
-| base URL 全局单值 + key 池全局一份 | `AppConfig.llmBaseUrl()`、`QwenKeys` 一个 `UNUSABLE` 表 | 多平台时两家 key 混池，排障不知道是谁的 key |
-
-调用点数量：`complete` 8 处、`streamChat` 3 处；自己取 key 再传的 12 处。
-
----
-
-## 3. 目标分层
-
-```
-Controller / Service            ← 只知道"要用哪种模型"：Llm.chat("chat", msgs)
-        │  别名；无 key、无 modelId、无 baseUrl、无平台名
-        ▼
-LlmGateway（唯一门面）
-   ├─ ModelRegistry    别名 → [{provider, modelId}]（可带 fallback 链）   ← ui_config，后台可管
-   ├─ ProviderRegistry provider → {protocol, baseUrl, enabled}           ← ui_config，后台可管
-   ├─ KeyRing          provider 名 → key 列表（**只来自环境变量**）      ← 不在后台
-   ├─ 用量记账 / 日限额（复用 LlmUsageService，账本加 provider 维度）
-   └─ 错误归一          LlmException(用户可读文案 + 上游状态码)
-        ▼
-LlmTransport（按 protocol 分实现）
-   ├─ OpenAiCompatTransport   现 QwenClient 的 HTTP 部分（deepseek / openai / qwen 都走它）
-   └─ AnthropicTransport      Claude 专用（差异见 §6）——**先只留接口，不实现**
-```
-
-**公共 API（定死，不再变）**：
-
-```java
-String chat(String alias, List<Msg> messages)
-String chat(String alias, List<Msg> messages, int timeoutSec)
-String stream(String alias, List<Msg> messages, StreamHandler h)
-String stream(String alias, List<Msg> messages, boolean disableThinking, StreamHandler h)
-List<ModelInfo> models()      // {alias, provider, modelId, available}，给 /api/models 与后台下拉
-```
-
-`ModelInfo` 让前端"可以调用什么模型"来自**注册表**，而不是去 provider 拉（现在 `/api/models` 直连
-provider 的 `/models`，换平台就变；DeepSeek 的 `/models` 还只列了两个 id）。
-
----
-
-## 4. 配置分两处（关键决策）
-
-| 内容 | 存哪 | 谁改 | 为什么 |
+| 调用方 | 稳定别名 | 网关接口 | NoteLab 内的入口 |
 |---|---|---|---|
-| **API key** | 服务器环境变量（`/root/Notelab/notelab-java/.env`，chmod 600） | 运维 ssh 改文件 | 不落库、不出现在任何接口响应里；页面只显示"已配置 + 掩码尾部" |
-| 平台（protocol/baseUrl/enabled/label） | `ui_config.llm_providers` | 后台页面 | 非机密，改了立即生效 |
-| 模型别名（alias → provider+modelId+fallback+default） | `ui_config.llm_models` | 后台页面 | 换模型/换平台 = 改这里，**不动代码不重启** |
-| 每日限额 | `ui_config.llm_quota` | 后台页面 | 已实现 |
+| NoteLab Java（通用） | `notelab-chat` | Chat Completions | `service/LlmGateway` → `infra/ModelGatewayClient` |
+| NoteLab Java（每日英语翻译） | `notelab-translate`（`MODEL_GATEWAY_TRANSLATE_ALIAS` 可覆盖） | Chat Completions | `service/TranslateService` / `service/GradeEngine` → `LlmGateway.translateAlias()` |
+| AI Lab | `ailab-chat` | Chat Completions | `app/llm/gateway.py` 的 `get_model_provider()` |
 
-### 环境变量命名（可扩展，加平台只加变量）
+Java 通用入口覆盖 Admin 聊天和竞技场、英语对话、RAG 问答、抽取、工具箱、TRPG、博客起草和第二大脑。每日英语翻译练习（C 端判分与 B 端批量出题）独立走翻译路由别名（默认 `notelab-translate`，可在网关绑定只调用免费模型的路由，不会回落到 `notelab-chat`；未授权或不可用时自动降级为本地对照判分）。AI Lab 入口覆盖聊天、简历优化、命令生成和 Agent。两端保留各自的登录、会话、业务额度和 Agent 工具执行。Java 的模型列表从网关读取 Java 项目的授权别名。Java 探活按别名独立缓存，翻译路由的探测与降级不影响默认路由。
 
-```bash
-# 列出启用哪些平台（逗号分隔，名字即 provider key）
-LLM_PROVIDERS=deepseek
+## 发布前准备
 
-# 每个平台三条，PROVIDER 大写
-LLM_DEEPSEEK_PROTOCOL=openai        # openai | anthropic（默认 openai）
-LLM_DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
-LLM_DEEPSEEK_API_KEYS=sk-xxx,sk-yyy # 逗号分隔，KeyRing 轮换用
+1. 按 `blog-project/model-gateway/README.md` 启动网关。与 Java 和 AI Lab 同机部署时，使用回环地址提供项目 API。网关的 `GATEWAY_TIMEOUT_MS` 至少设为 `300000`，以容纳 TRPG 的长生成。
+2. 在网关创建两个项目与独立密钥，并授权各自的稳定别名。供应商和真实模型先按当前生产配置迁移。Java 默认路由需支持同步、SSE 和工具调用。AI Lab 默认路由还需支持结构化输出所用的 `enable_thinking=false` 扩展。为 Java 项目授予的选择项都应是 Chat Completions 路由。
+3. 为仍有会话引用的模型 ID 创建同名兼容别名并授权，前提是该 ID 符合网关的别名规则且对应路由仍可使用。会话中已授权的别名继续使用，未授权或已下线的历史值在推理时使用 `notelab-chat`。历史记录无需改写。竞技场使用用户明确选中的别名，授权由网关校验。
+4. 在 Java 和 AI Lab 的服务环境分别设置 `MODEL_GATEWAY_BASE_URL` 和其自己的 `MODEL_GATEWAY_PROJECT_KEY`。地址应以 `/v1` 结尾，同机部署示例为 `http://127.0.0.1:4178/v1`。上线前用两把项目密钥分别验证 `GET /v1/models`、同步响应、流式响应和工具调用。检查网关日志中的项目、别名、请求状态和 token 用量。
+5. 使用 NoteLab 的隔离构建与切换流程发布 Java 与 AI Lab，最后发布 Admin。复测 `/api/health/llm`、Admin 模型列表与聊天、C 端 AI 练习和 AI Lab Agent。回滚窗口内保留旧版本部署产物及其安全配置备份，以便两端单独回滚。
 
-# 以后加 OpenAI / Claude 只需再加两组：
-# LLM_OPENAI_PROTOCOL=openai
-# LLM_OPENAI_BASE_URL=https://api.openai.com/v1
-# LLM_OPENAI_API_KEYS=sk-...
-# LLM_ANTHROPIC_PROTOCOL=anthropic
-# LLM_ANTHROPIC_BASE_URL=https://api.anthropic.com
-# LLM_ANTHROPIC_API_KEYS=sk-ant-...
-```
-
-**兼容**：旧的 `LLM_BASE_URL / LLM_MODEL / LLM_API_KEYS / QWEN_*` 继续识别，
-在"没配 `LLM_PROVIDERS`"时视为单个名为 `default` 的平台（引导期用），保证升级瞬间不炸。
-
----
-
-## 5. 别名语义（别拿厂商模型名当别名）
-
-| 别名 | 用途 | 现在映射 |
-|---|---|---|
-| `chat` | 通用对话/抽取/翻译判分 | `deepseek:deepseek-flash` |
-| `reasoning` | 需要更强推理（博客 AI 起草、RAG 长文） | `deepseek:deepseek-v4-pro` |
-| `fast` | 高频、短输出（判分、分类） | `deepseek:deepseek-flash`（可加 fallback） |
-
-换平台 = 改 `models.chat.provider`；换模型 = 改 `models.chat.id`；两个都**不用改调用代码**。
-`chat` 保留为默认别名（`models.default`），所以 `Llm.chat("chat", …)` 永远可用。
-
----
-
-## 6. 加 Claude 时到底差在哪（现在留 seam，别预先实现）
-
-OpenAI 兼容协议与 Anthropic Messages API 的差异（决定 transport 必须是可插拔的）：
-
-| 项 | OpenAI 兼容 | Anthropic |
-|---|---|---|
-| 鉴权头 | `Authorization: Bearer <key>` | `x-api-key: <key>` + `anthropic-version: 2023-06-01` |
-| system 提示 | messages 里 `role:"system"` | 顶层 `system` 字段 |
-| 响应正文 | `choices[0].message.content` | `content[0].text` |
-| 流式事件 | `data: {choices[0].delta.content}` + `[DONE]` | `content_block_delta` / `message_stop`，字段名不同 |
-| 用量 | `usage.prompt_tokens/completion_tokens` | `usage.input_tokens/output_tokens` |
-| 思考链参数 | `enable_thinking`（DeepSeek/Qwen 各自命名） | `thinking.budget_tokens` |
-
-→ 结论：**协议差异隔离在 transport 内**，`LlmGateway` 与调用方完全无感。
-现在只有 DeepSeek，所以 `AnthropicTransport` **只留接口不写实现**（Rule of Three：第二个平台真出现再写）。
-
----
-
-## 7. 后台管理"key"的边界（当前不做写入）
-
-- **P3 只做只读**：显示 provider、baseUrl、protocol、`key 数量`、`掩码尾部`（如 `sk-972f…1c97`）、连通性测试按钮。
-- **不提供回显明文**的接口，也不提供"把 key 读出来"的接口 —— 一旦有这种接口，后台就成了密钥泄露源。
-- 将来若真要后台写 key，必须同时满足：① 落库前 AES-GCM 加密（密钥在环境变量 `LLM_KEY_ENC_SECRET`，不在库里）；
-  ② 接口**只写不读**，读只返回掩码；③ 每次改动写审计日志；④ 与 env 的优先级明确（建议：库里有就用库，否则回落 env）。
-  这四条缺一条就不要做。
-
----
-
-## 8. 迁移阶段（每步可独立上线、可回滚）
-
-| 阶段 | 内容 | 验收 |
-|---|---|---|
-| **P1** | 建 `LlmGateway` + `ProviderRegistry`（env 驱动）+ `KeyRing`（provider 粒度）；`LlmTransport` 抽出 openai 兼容部分；`QwenClient` 旧签名保留并 `@Deprecated` 转发 | 行为零变化：聊天/判分/TRPG 全通；`/api/health/llm` 仍 available |
-| **P2** | 11 个调用点改成 `Llm.chat("chat", …)`，删掉 12 处 `AppConfig.llmKey()`；`/api/models` 改读 `ModelRegistry` | 全站功能回归；`/api/models` 返回别名列表（不再依赖 provider 的 /models） |
-| **P3** | 注册表落 `ui_config.llm_providers` + `llm_models`；后台"模型与平台"页（**只读 key**） | 后台改别名/切换默认 → 立即生效，无需重启 |
-| **P4** | 账本加 `provider`（+`alias`）列，用量页按平台/别名分组；限额可按别名设；`fallback` 链 | 切平台后账本仍可分辨 |
-| **P5**（可选） | 独立进程 `llm-service`（:8003，`/v1/chat` `/v1/stream` `/v1/models`，SSE 透传），java 与 ai-lab(Python) 共用 | 只有跨语言复用才值得：多一个进程 + SSE 治理成本 |
-
-**P1+P2 是一天量级**，做完"调用方不需要知道 key 从哪来"就已成立；P3 之后"后台管模型"成立。
-
----
-
-## 9. 必须守住的口径（踩过的坑）
-
-1. **所有出网调用只能经过 Gateway**：新增出网点必须复用它，否则账本漏记、限额漏拦。
-2. **`LlmHealth` 的探活也得走 Gateway**（现在它自己发 HTTP，不记账、也不受限额约束）——P2 一起收口。
-3. **流式必须带 `stream_options.include_usage`**（OpenAI 兼容侧），否则流式调用的 usage 拿不到，
-   而聊天/TRPG 全是流式（漏记大头）。
-4. **改 `.env` 变量名必须与读新名的代码同一次发布**（2026-10-20 事故：先改 env 后上代码 → 回落到默认值 + 旧 key）。
-5. **账本与限额已实现**（表 `llm_usage` + `ui_config.llm_quota`），本次改造复用，不重写。
-6. `/etc/environment` **不要再放 key**：它是全局环境变量，优先级高于 `.env`，曾把 `/api/models` 打成 401。
+网关每条路由目前对应一个供应商和真实模型。旧客户端的密钥轮换行为随直连实现移除。切换时须核实凭据和路由的实际可用性。旧 `ui_config.llm_models` 与供应商相关环境变量不再参与调度。Admin 的模型用量保留 NoteLab 请求及额度统计，供应商账户余额由供应商控制台提供。

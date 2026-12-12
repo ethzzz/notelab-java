@@ -36,10 +36,8 @@ NoteLab AI 试验后台的 **Java（Spring Boot）重写版**。目标：1:1 重
 
 - JDK 17+（服务器已装 openjdk-17）
 - Maven 3.8+（已配阿里云镜像 /root/.m2/settings.xml）
-- 环境变量 `QWEN_API_KEY`（阿里云 token-plan 网关密钥，已写入 /etc/environment）；
-  若进程环境没有，程序会按 `进程环境变量 → ./.env → /root/notelab/.env（只读）→ 默认值` 的顺序读取
-  `QWEN_API_KEY / QWEN_BASE_URL / QWEN_MODEL / SECRET_KEY / REDIS_HOST / REDIS_PORT`，
-  其中 SECRET_KEY 复用 Python 版的值是**会话 Cookie 兼容**的关键。
+- 大模型连接使用 `MODEL_GATEWAY_BASE_URL` 和 `MODEL_GATEWAY_PROJECT_KEY`。项目需获授权访问 `notelab-chat`。[模型网关接入](ops/LLM-ARCHITECTURE.md)
+- `SECRET_KEY` 复用原服务的会话签名密钥，保持会话 Cookie 兼容。
 - **MySQL**（阶段5 起必需）：本机 systemd 服务 `mysql`（127.0.0.1:3306），库名 `notelab`，
   连接参数读取 `MYSQL_HOST / MYSQL_PORT / MYSQL_USER / MYSQL_PASSWORD / MYSQL_DB`
   （与 Python 版同用 /root/notelab/.env 中的同一套账号；密钥不落代码、不入 git）。
@@ -231,12 +229,12 @@ mvn -DskipTests package && pm2 restart notelab-java
 - **幂等**：当天已有 `used` 组则跳过；激活走 CAS（`UPDATE ... WHERE id=? AND status='queued'`，受影响行数=1 才算成功），重复触发/手动补跑不会激活第二个组。
 - pm2 为 fork 单实例，`@Scheduled` 不会多实例重复触发。
 
-### 大模型（`QwenClient.complete`，非流式，只输出 JSON）
+### 大模型（`LlmGateway.chat`，非流式，只输出 JSON）
 - **判分**提示词要求只输出 `{"accurate","score","corrected","explanation","errors":[{"type","original","suggestion","note"}]}`；
   明确「允许合理多样译法，`ref_en` 仅供参考不是唯一标准」；译文准确时 `accurate=true`、`errors=[]`、给高分。
 - **出题**提示词要求只输出 `[{"tier","zh_text","ref_en"}]`，按阶梯分难度、中文 10-50 字、贴近场景。
 - 解析走 `JsonUtil.parse`（容忍三反引号代码块围栏与前后赘述）；上游异常/解析失败一律捕获 → `{error:"判分失败，请重试"}` / `{error:"生成失败，请重试"}`（HTTP 502），不冒泡 500。
-- 密钥仅由 `AppConfig.qwenKey()/qwenApiKeys()` 从环境变量或 `.env` 读取，不硬编码、不打印。
+- 判分和出题通过 AI 网关独立使用翻译路由别名 `notelab-translate`（可通过环境变量 `MODEL_GATEWAY_TRANSLATE_ALIAS` 覆盖，不回落到 `notelab-chat`），便于单独绑定免费模型路由；路由未授权或不可用时自动降级为本地对照判分。
 
 ### 前端入口
 - B 端：`/admin/translate`（菜单「工具箱 → 翻译句子库」，`PageRoutes` 已登记 `page:/translate`，超管默认可见，可在 `/perm` 分配角色）。
@@ -261,7 +259,7 @@ Controller 只做「鉴权 / 解析 / 响应 / 记改动日志」。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/blog/generate` | 给提示词调 QwenClient 起草整篇 Markdown（含 frontmatter，不落盘） |
+| POST | `/api/blog/generate` | 给提示词通过模型网关起草整篇 Markdown（含 frontmatter，不落盘） |
 | POST | `/api/blog/plan` | **干跑**：会写成什么（slug=URL、path、commitMessage、blockers、warnings）；阻塞项是正常结果，仍回 200 |
 | POST | `/api/blog/content` | 新建并写入（结构化字段，或 AI 草稿的 `raw_markdown`）；有 blocker → 400 且一行不写 |
 | PUT | `/api/blog/articles/{slug}` | 更新既有文章，可传 `newSlug` 改名（旧的 md 一并删除）。slug 以**路径**为准 |

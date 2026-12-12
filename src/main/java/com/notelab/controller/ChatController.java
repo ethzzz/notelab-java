@@ -1,9 +1,9 @@
 package com.notelab.controller;
 
+import com.notelab.infra.LlmException;
 import com.notelab.service.LlmGateway;
+import com.notelab.service.LlmUsageService.QuotaExceededException;
 
-import com.notelab.common.AppConfig;
-import com.notelab.dao.Db;
 import com.notelab.common.JsonUtil;
 import com.notelab.common.SseUtil;
 import jakarta.servlet.http.HttpServletRequest;
@@ -15,7 +15,6 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.http.HttpTimeoutException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -60,12 +59,12 @@ public class ChatController {
         OutputStream out = response.getOutputStream();
         StringBuilder full = new StringBuilder();
         try {
-            String upstreamErr = LlmGateway.streamModel(model, history, 120, delta -> {
+            String upstreamErr = LlmGateway.streamConversation(model, history, 120, delta -> {
                 full.append(delta);
                 try {
                     SseUtil.send(out, Map.of("delta", delta));
                 } catch (IOException e) {
-                    throw new RuntimeException(e); // 客户端断开等
+                    throw new java.io.UncheckedIOException(e);
                 }
             });
             if (upstreamErr != null) {
@@ -73,10 +72,16 @@ public class ChatController {
                 sendSafe(out, Map.of("done", true));
                 return;
             }
-        } catch (RuntimeException e) {
-            sendSafe(out, Map.of("error", "模型响应超时"));
-        } catch (Exception e) {
-            sendSafe(out, Map.of("error", "请求模型出错：" + unwrap(e)));
+        } catch (LlmException e) {
+            sendSafe(out, Map.of("error", e.messageFull()));
+            sendSafe(out, Map.of("done", true));
+            return;
+        } catch (QuotaExceededException e) {
+            sendSafe(out, Map.of("error", e.getMessage()));
+            sendSafe(out, Map.of("done", true));
+            return;
+        } catch (java.io.UncheckedIOException e) {
+            return;
         }
         if (full.length() > 0) {
             ConversationDao.addMessage(cid, "assistant", full.toString());
@@ -90,10 +95,6 @@ public class ChatController {
             SseUtil.send(out, obj);
         } catch (IOException ignored) {
         }
-    }
-
-    private static String unwrap(Exception e) {
-        return e.getCause() != null ? e.getCause().toString() : e.toString();
     }
 
     static void jsonError(HttpServletResponse resp, int status, String msg) throws IOException {

@@ -72,9 +72,10 @@ src/main/java/com/notelab/
 
 ## LLM 调用
 
-- 调用入口是 `service/LlmGateway`，提供同步、流式和单轮工具调用。`infra/OpenAiCompatTransport` 负责 OpenAI 兼容协议。
-- `LlmProviders` 从 `LLM_PROVIDERS`、`LLM_<平台>_BASE_URL` 和 `LLM_<平台>_API_KEYS` 读取多平台配置。单平台使用 `LLM_BASE_URL`、`LLM_API_KEYS` 和 `LLM_MODEL` 引导。`ModelRegistry` 读取 `ui_config.llm_models` 中的别名和允许清单。
-- `KeyRing.unusableReason(status, body)` 统一处理 401、配额耗尽的 429 和模型权限不足的 403。凭据按平台轮换，冷却 30 分钟。换 key 时更新服务器仓目录的 `.env` 并重启服务。
+- 业务统一使用 `service/LlmGateway`。项目 API 由 `infra/ModelGatewayClient` 调用，模型与供应商在 model-gateway 配置。
+- `MODEL_GATEWAY_BASE_URL` 以 `/v1` 结尾。`MODEL_GATEWAY_PROJECT_KEY` 使用 Java 项目密钥，项目需获授权访问 `notelab-chat`。
+- 每日英语翻译练习（判分 + 批量生成句子）独立使用 `LlmGateway.translateAlias()`：默认走 `notelab-translate`，可通过环境变量 `MODEL_GATEWAY_TRANSLATE_ALIAS` 覆盖（不回落到 `notelab-chat`，便于在网关单独绑定只调用免费模型的路由；未授权或不可用时自动降级本地对照，且探活缓存与默认别名隔离）。
+- 项目授权、历史会话兼容和切换验收参见 [模型网关接入](ops/LLM-ARCHITECTURE.md)。
 
 ## 双身份体系（别混淆）
 | 端 | 用户表 | 会话机制 |

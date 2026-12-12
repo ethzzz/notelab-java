@@ -93,66 +93,17 @@ public final class AppConfig {
         return def;
     }
 
-    // ==================================================================================
-    // 大模型配置（2026-10-20 从「阿里云 MaaS」切到 DeepSeek 时统一了命名）
-    //
-    // 变量名：LLM_*（2026-10-20 起不再兼容旧的 QWEN_*，那条兼容层正是"两套真相"的来源）。
-    //   现网 .env 用 LLM_BASE_URL / LLM_MODEL / LLM_API_KEYS（与 ai-lab 的 LLM_* 对齐）。
-    // ⚠️ 只改 .env 而代码还读旧名 = 服务会回落到「dashscope + qwen-plus + 默认 key」，
-    //   2026-10-20 就这么踩过一次（改名的同一次部署必须带上这版代码）。
-    // ==================================================================================
-
-    /** 打哪家网关（OpenAI 兼容协议）。 */
-    public static String llmBaseUrl() {
-        return get("LLM_BASE_URL", "https://api.deepseek.com/v1");
+    public static String modelGatewayBaseUrl() {
+        return get("MODEL_GATEWAY_BASE_URL", "");
     }
 
-    /** 默认模型。 */
-    public static String llmModel() {
-        return get("LLM_MODEL", "deepseek-flash");
+    public static String modelGatewayProjectKey() {
+        return get("MODEL_GATEWAY_PROJECT_KEY", "");
     }
 
-    /**
-     * 首选 key —— **单值场景**（拉模型列表 {@code QwenClient.fetchModels}、健康探活）用它。
-     *
-     * <p>与 {@link #llmApiKeys()} **同一口径**：先 LLM_API_KEYS、再 QWEN_API_KEYS，取第一把；
-     * 都为空才退到单值 LLM_API_KEY / QWEN_API_KEY。
-     *
-     * <p>2026-10-20 踩过的坑：这里原来只读 {@code QWEN_API_KEY}。而 {@code QWEN_API_KEY} 还留在
-     * <b>/etc/environment</b>（历史遗留的阿里云死 key），进程环境变量优先级高于 `.env` ——
-     * 于是「对话」用 `.env` 里的新 key 正常、`/api/models` 却拿死 key 报 401，
-     * 表现为「模型能用但模型列表永远是空的」。
-     */
-    public static String llmKey() {
-        for (String csv : new String[]{get("LLM_API_KEYS", ""), get("LLM_DEEPSEEK_API_KEYS", "")}) {
-            for (String k : csv.split(",")) {
-                String t = k.trim();
-                if (!t.isEmpty()) return t;
-            }
-        }
-        return get("LLM_API_KEY", "").trim();
-    }
-
-    /**
-     * 候选 key 列表（QwenKeys 轮换用）：LLM_API_KEYS / QWEN_API_KEYS 逗号分隔；
-     * 都为空时退化为单值 LLM_API_KEY / QWEN_API_KEY。
-     *
-     * <p>⚠️ 这里**直接读单值变量**而不是调 {@link #llmKey()}：后者会先看逗号列表，
-     * 两个方法互相调用就成环了（而且会让"退化"分支永远不成立）。
-     */
-    public static java.util.List<String> llmApiKeys() {
-        java.util.List<String> keys = new java.util.ArrayList<>();
-        for (String csv : new String[]{get("LLM_API_KEYS", ""), get("LLM_DEEPSEEK_API_KEYS", "")}) {
-            for (String k : csv.split(",")) {
-                String t = k.trim();
-                if (!t.isEmpty() && !keys.contains(t)) keys.add(t);
-            }
-        }
-        if (keys.isEmpty()) {
-            String single = get("LLM_API_KEY", "").trim();
-            if (!single.isEmpty()) keys.add(single);
-        }
-        return keys;
+    /** 每日英语翻译练习专用网关路由别名（为空时使用 LlmGateway.DEFAULT_TRANSLATE_ALIAS） */
+    public static String modelGatewayTranslateAlias() {
+        return get("MODEL_GATEWAY_TRANSLATE_ALIAS", "").trim();
     }
 
     /** 按顺序取第一个非空的配置值，全空则用默认值 */

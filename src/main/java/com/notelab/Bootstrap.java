@@ -1,7 +1,6 @@
 package com.notelab;
 
 import com.notelab.service.LlmGateway;
-import com.notelab.infra.LlmProviders;
 
 import javax.sql.DataSource;
 
@@ -71,10 +70,9 @@ public class Bootstrap implements CommandLineRunner {
         if (staleJobs > 0) log.warn("博客部署任务清残：{} 条 running/queued 被标记为中断", staleJobs);
         PermService.registerAllRoutes(handlerMapping);
         RagService.init();
-        log.info("NoteLab-Java 启动完成：port=8001, mysql={}:{}/{}, user={}, base_url={}, model={}, key={}, secret_key={}, data_dir={}, perm_routes={}",
+        log.info("NoteLab-Java 启动完成：port=8001, mysql={}:{}/{}, user={}, model_gateway_configured={}, model_alias={}, translate_alias={}, secret_key={}, data_dir={}, perm_routes={}",
                 AppConfig.mysqlHost(), AppConfig.mysqlPort(), AppConfig.mysqlDb(), AppConfig.mysqlUser(),
-                LlmProviders.defaultProviderName(), LlmGateway.defaultModelId(),
-                LlmGateway.keyCount() + " 把",
+                LlmGateway.available(), LlmGateway.DEFAULT_ALIAS, LlmGateway.translateAlias(),
                 AppConfig.secretKey().equals("dev-secret-change-me") ? "(默认值)" : "(已配置)",
                 AppConfig.dataDir(), PermDao.listRoutes().size());
     }

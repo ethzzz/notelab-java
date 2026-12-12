@@ -424,7 +424,7 @@ public class TranslateAdminController {
         body.put("skipped", skipped);
         body.put("requested", total);
         body.put("sentences", inserted);
-        body.put("model", LlmGateway.defaultModelId());
+        body.put("model", LlmGateway.translateAlias());
         if (inserted.size() < total) {
             body.put("warning", "模型实际产出 " + inserted.size() + " 句（请求 " + total + " 句），可再次生成补足");
         }

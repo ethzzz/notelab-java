@@ -59,7 +59,7 @@ public final class SpireDesignAgentService {
 
     private SpireDesignAgentService() {}
 
-    /** 生产入口：使用 LlmGateway("chat") 驱动 Designer 与 Critic */
+    /** 生产入口：使用 LlmGateway 默认路由驱动 Designer 与 Critic */
     public static MultiAgentResult runMultiAgent(
             String theme,
             int cardCount,
@@ -70,7 +70,7 @@ public final class SpireDesignAgentService {
             Consumer<Map<String, Object>> emit
     ) {
         ModelCaller liveCaller = (msgs, tools, choice) ->
-                LlmGateway.chatWithTools("chat", msgs, tools, choice, 120, true);
+                LlmGateway.chatWithTools(LlmGateway.DEFAULT_ALIAS, msgs, tools, choice, 120, true);
         return runMultiAgentWithCaller(theme, cardCount, maxRounds, runsPerTier, targetMinPct, targetMaxPct, liveCaller, emit);
     }
 

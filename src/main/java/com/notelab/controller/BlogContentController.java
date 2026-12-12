@@ -41,7 +41,7 @@ import java.util.NoSuchElementException;
  *
  * <p>接口一览（都要求 B 端登录；{@code PermGuard} 另把 {@code /api/blog} 限定为仅超管）：
  * <ul>
- *   <li>{@code POST /generate}      —— 给提示词，调 QwenClient 起草一篇完整 Markdown（不落盘）</li>
+ *   <li>{@code POST /generate}      —— 给提示词，通过模型网关起草一篇完整 Markdown（不落盘）</li>
  *   <li>{@code POST /plan}          —— **干跑**：会写成什么（文件名=URL、会覆盖谁、缺什么）</li>
  *   <li>{@code POST /content}       —— 新建并写入博客仓（结构化字段，或 AI 草稿的 raw_markdown）</li>
  *   <li>{@code PUT /articles/{slug}}—— 更新既有文章（可改名）</li>
@@ -94,7 +94,7 @@ public class BlogContentController {
                 Map.of("role", "user", "content", prompt));
         String markdown;
         try {
-            markdown = LlmGateway.chat("chat", messages, 120);
+            markdown = LlmGateway.chat(LlmGateway.DEFAULT_ALIAS, messages, 120);
         } catch (Exception e) {
             log.warn("博客 AI 起草失败", e);
             return ResponseEntity.status(502).body(Map.of("error", "AI 生成失败：" + e.getMessage()));

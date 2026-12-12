@@ -1,6 +1,7 @@
 package com.notelab.controller;
 
 import com.notelab.infra.LlmHealth;
+import com.notelab.service.LlmGateway;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -39,9 +40,17 @@ public class HealthController {
                                                    HttpServletRequest request) {
         boolean loggedIn = AuthUtil.user(request) != null;
         boolean doProbe = "1".equals(force) && loggedIn;
-        if (doProbe) LlmHealth.probe();
+        String translateAlias = LlmGateway.translateAlias();
+        boolean separateTranslate = !LlmGateway.DEFAULT_ALIAS.equals(translateAlias);
+        if (doProbe) {
+            LlmHealth.probe();
+            if (separateTranslate) LlmHealth.probe(translateAlias);
+        }
 
         Map<String, Object> body = new LinkedHashMap<>(LlmHealth.snapshot());
+        if (loggedIn && separateTranslate) {
+            body.put("translate", LlmHealth.snapshot(translateAlias));
+        }
         if (!loggedIn) body.keySet().retainAll(PUBLIC_FIELDS);
         body.put("force", doProbe);
         return ResponseEntity.ok(body);

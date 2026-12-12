@@ -181,7 +181,7 @@ public final class BrainAgentService {
             Consumer<Map<String, Object>> emit
     ) {
         ModelCaller liveCaller = (msgs, tools) ->
-                LlmGateway.chatWithTools("chat", msgs, tools, "auto", 90, true);
+                LlmGateway.chatWithTools(LlmGateway.DEFAULT_ALIAS, msgs, tools, "auto", 90, true);
         return runDigestWithCaller(content, mode, maxSteps, memoryIndex, loadBlogPostsCached(), liveCaller, emit);
     }
 
