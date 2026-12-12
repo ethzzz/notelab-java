@@ -21,8 +21,10 @@ public interface EnTrSubmissionMapper extends BaseMapper<EnTrSubmission> {
             INSERT INTO en_tr_submissions
                 (c_user_id, sentence_id, group_id, submit_date, en_text, accurate, score,
                  corrected, explanation, errors_json, model)
-            VALUES (#{cUserId}, #{sentenceId}, #{groupId}, #{submitDate}, #{enText}, #{accurate}, #{score},
-                    #{corrected}, #{explanation}, #{errorsJson}, #{model})
+            SELECT #{cUserId}, t.id, t.group_id, #{submitDate}, #{enText}, #{accurate}, #{score},
+                   #{corrected}, #{explanation}, #{errorsJson}, #{model}
+            FROM en_tr_sentences t JOIN en_tr_groups g ON g.id = t.group_id
+            WHERE t.id = #{sentenceId} AND g.id = #{groupId} AND g.status = 'used'
             ON DUPLICATE KEY UPDATE
                 group_id=VALUES(group_id),
                 en_text=VALUES(en_text),
@@ -50,4 +52,20 @@ public interface EnTrSubmissionMapper extends BaseMapper<EnTrSubmission> {
             WHERE s.c_user_id = #{cUserId} AND s.submit_date = #{submitDate}
             ORDER BY t.tier, t.sort_order, s.id""")
     List<Map<String, Object>> selectByUserDate(@Param("cUserId") long cUserId, @Param("submitDate") LocalDate submitDate);
+
+    /** 每道题回填该用户最新一次提交，跨日复用现有答题历史。 */
+    @Select("""
+            SELECT a.id, a.c_user_id, a.sentence_id, a.group_id, a.submit_date, a.en_text,
+                   a.accurate, a.score, a.corrected, a.explanation, a.errors_json, a.model,
+                   a.created_at, a.updated_at
+            FROM en_tr_sentences s
+            JOIN en_tr_submissions a ON a.id = (
+                SELECT latest.id FROM en_tr_submissions latest
+                WHERE latest.c_user_id = #{cUserId} AND latest.sentence_id = s.id
+                ORDER BY latest.submit_date DESC
+                LIMIT 1
+            )
+            WHERE s.group_id = #{groupId}""")
+    List<Map<String, Object>> selectLatestByChapter(@Param("cUserId") long cUserId,
+                                                    @Param("groupId") long groupId);
 }

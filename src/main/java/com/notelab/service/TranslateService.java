@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -20,7 +21,7 @@ import java.util.Set;
  *  - 大模型判分（非流式 LlmGateway.chat，只输出 JSON 对象）
  *  - 大模型批量生成句子（只输出 JSON 数组）
  *  - 中文文本切句（批量导入）
- *  - 当日内容组装（组 + 句子 + 当前用户既有提交回填）
+ *  - 章节练习（有序句子与当前用户最近一次提交）
  * 密钥只从 AppConfig 读取，绝不打印/硬编码。
  */
 public final class TranslateService {
@@ -30,7 +31,7 @@ public final class TranslateService {
     /** 阶梯元信息：id / 名称 / 说明（前端展示用，键序固定） */
     public static List<Map<String, Object>> tiers() {
         return List.of(tier(1, "简单", "日常短句，主谓宾为主"),
-                tier(2, "中等", "含从句、时态与常见搭配"),
+                tier(2, "普通", "含从句、时态与常见搭配"),
                 tier(3, "困难", "长句、抽象表达与地道用法"));
     }
 
@@ -300,10 +301,42 @@ public final class TranslateService {
         body.put("tiers", tiers());
 
         List<Map<String, Object>> sentences = TranslateDao.listSentences(gid);
-        List<Long> ids = new ArrayList<>(sentences.size());
-        for (Map<String, Object> s : sentences) ids.add(((Number) s.get("id")).longValue());
+        List<Long> ids = sentences.stream().map(s -> ((Number) s.get("id")).longValue()).toList();
+        body.put("sentences", practiceSentences(sentences, TranslateDao.listSubmissionsForSentences(cUserId, date, ids)));
+        return body;
+    }
+
+    public static List<Map<String, Object>> publishedChapters(long cUserId) {
+        return TranslateDao.listPublishedChapters(cUserId);
+    }
+
+    public static Map<String, Object> chapterPayload(long cUserId, long groupId) {
+        Map<String, Object> group = TranslateDao.getGroup(groupId);
+        if (!isPublished(group)) return null;
+        List<Map<String, Object>> sentences = TranslateDao.listSentences(groupId);
+        if (sentences.isEmpty()) return null;
+        Map<String, Object> chapter = Map.of(
+                "id", groupId, "title", group.get("title"),
+                "scenario", Objects.toString(group.get("scenario"), ""));
+        return Map.of("chapter", chapter, "tiers", tiers(), "sentences",
+                practiceSentences(sentences, TranslateDao.listLatestChapterSubmissions(cUserId, groupId)));
+    }
+
+    public static Map<String, Object> publishedSentence(long sentenceId) {
+        Map<String, Object> sentence = TranslateDao.getSentence(sentenceId);
+        if (sentence == null) return null;
+        long groupId = ((Number) sentence.get("group_id")).longValue();
+        return isPublished(TranslateDao.getGroup(groupId)) ? sentence : null;
+    }
+
+    private static boolean isPublished(Map<String, Object> group) {
+        return group != null && "used".equals(group.get("status"));
+    }
+
+    private static List<Map<String, Object>> practiceSentences(List<Map<String, Object>> sentences,
+                                                               List<Map<String, Object>> submissions) {
         Map<Long, Map<String, Object>> subBySentence = new LinkedHashMap<>();
-        for (Map<String, Object> sub : TranslateDao.listSubmissionsForSentences(cUserId, date, ids)) {
+        for (Map<String, Object> sub : submissions) {
             Object sid = sub.get("sentence_id");
             if (sid instanceof Number n) subBySentence.put(n.longValue(), sub);
         }
@@ -318,8 +351,7 @@ public final class TranslateService {
             m.put("submission", submissionView(subBySentence.get(sid)));
             out.add(m);
         }
-        body.put("sentences", out);
-        return body;
+        return out;
     }
 
     // ================= 进度 / 习惯闭环 =================
@@ -342,14 +374,6 @@ public final class TranslateService {
             String d = String.valueOf(r.get("submit_date"));
             byDate.put(d, new int[]{intOf(r.get("cnt")), intOf(r.get("ok"))});
         }
-        Map<String, Integer> totalByDate = new LinkedHashMap<>();  // date -> 当天应做句数
-        for (Map<String, Object> g : TranslateDao.activatedGroupsSince(from)) {
-            Object ad = g.get("activated_date");
-            if (ad == null) continue;
-            long gid = ((Number) g.get("id")).longValue();
-            totalByDate.put(String.valueOf(ad), (int) TranslateDao.countSentences(gid));
-        }
-
         List<Map<String, Object>> daily = new ArrayList<>(days);
         int sumDone = 0;
         int sumCorrect = 0;
@@ -365,7 +389,7 @@ public final class TranslateService {
             m.put("date", ds);
             m.put("done", v[0]);
             m.put("correct", v[1]);
-            m.put("total", totalByDate.getOrDefault(ds, 0));
+            m.put("total", 0); // 兼容旧客户端字段，章节练习没有每日题量
             daily.add(m);
         }
 
@@ -512,19 +536,21 @@ public final class TranslateService {
     // ---------- 数据访问收敛（ArchGuard no-bypass-existing-service）----------
 
     /** ArchGuard 收敛：controller 不再直调 TranslateDao，统一经 TranslateService */
-    public static Map<String, Object> getActivatedGroup(LocalDate date) {
-        return TranslateDao.getActivatedGroup(date);
-    }   // getActivatedGroup(1)
-
-    /** ArchGuard 收敛：controller 不再直调 TranslateDao，统一经 TranslateService */
     public static Map<String, Object> getSentence(long id) {
         return TranslateDao.getSentence(id);
     }   // getSentence(1)
 
     /** ArchGuard 收敛：controller 不再直调 TranslateDao，统一经 TranslateService */
-    public static void upsertSubmission(long cUserId, long sentenceId, long groupId, LocalDate submitDate, String enText, Integer accurate, Integer score, String corrected, String explanation, String errorsJson, String model) {
-        TranslateDao.upsertSubmission(cUserId, sentenceId, groupId, submitDate, enText, accurate, score, corrected, explanation, errorsJson, model);
-    }   // upsertSubmission(11)
+    public static boolean saveGrade(long cUserId, Map<String, Object> sentence, LocalDate date,
+                                    String enText, GradeEngine.Grade grade) {
+        long sentenceId = ((Number) sentence.get("id")).longValue();
+        long groupId = ((Number) sentence.get("group_id")).longValue();
+        Integer accurate = grade.accurate == null ? null : (grade.accurate ? 1 : 0);
+        return TranslateDao.upsertSubmission(cUserId, sentenceId, groupId, date, enText, accurate,
+                grade.score, grade.corrected, grade.explanation, grade.errorsJson, grade.model) > 0
+                || (publishedSentence(sentenceId) != null
+                    && !TranslateDao.listSubmissionsForSentences(cUserId, date, List.of(sentenceId)).isEmpty());
+    }
 
     /** ArchGuard 收敛：controller 不再直调 TranslateDao，统一经 TranslateService */
     public static List<Map<String, Object>> listSubmissionsByDate(long cUserId, LocalDate date) {
@@ -535,11 +561,6 @@ public final class TranslateService {
     public static List<Map<String, Object>> listGroups() {
         return TranslateDao.listGroups();
     }   // listGroups(0)
-
-    /** ArchGuard 收敛：controller 不再直调 TranslateDao，统一经 TranslateService */
-    public static long countQueued() {
-        return TranslateDao.countQueued();
-    }   // countQueued(0)
 
     /** ArchGuard 收敛：controller 不再直调 TranslateDao，统一经 TranslateService */
     public static long createGroup(String title, String source, String scenario, String note, Long createdBy) {
@@ -557,14 +578,17 @@ public final class TranslateService {
     }   // listSentences(1)
 
     /** ArchGuard 收敛：controller 不再直调 TranslateDao，统一经 TranslateService */
-    public static void updateGroupFields(long id, String title, String status, String scenario, String note, LocalDate activatedDate) {
-        TranslateDao.updateGroupFields(id, title, status, scenario, note, activatedDate);
-    }   // updateGroupFields(6)
+    public static void updateGroupFields(long id, String title, String scenario, String note) {
+        TranslateDao.updateGroupFields(id, title, scenario, note);
+    }
 
-    /** ArchGuard 收敛：controller 不再直调 TranslateDao，统一经 TranslateService */
-    public static void clearActivatedDate(long id) {
-        TranslateDao.clearActivatedDate(id);
-    }   // clearActivatedDate(1)
+    public static boolean publishChapter(long id) {
+        return TranslateDao.publishChapter(id);
+    }
+
+    public static void unpublishChapter(long id) {
+        TranslateDao.unpublishChapter(id);
+    }
 
     /** ArchGuard 收敛：controller 不再直调 TranslateDao，统一经 TranslateService */
     public static void deleteGroup(long id) {

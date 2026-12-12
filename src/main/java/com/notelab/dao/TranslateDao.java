@@ -26,6 +26,7 @@ public final class TranslateDao {
     /** 组列表投影列序（含 sentence_count 子查询列） */
     private static final String[] GROUP_LIST_COLS = {"id", "title", "status", "activated_date", "source",
             "scenario", "note", "created_by", "created_at", "updated_at", "sentence_count"};
+    private static final String[] CHAPTER_LIST_COLS = {"id", "title", "scenario", "sentence_count", "practiced_count"};
     /** en_tr_sentences 全列序（表列序） */
     private static final String[] SENTENCE_ALL_COLS = {"id", "group_id", "tier", "sort_order", "zh_text", "ref_en", "created_at"};
     /** en_tr_submissions 全列序（表列序） */
@@ -60,15 +61,28 @@ public final class TranslateDao {
         return RowUtil.row(DaoSupport.enTrGroup().selectById(id), GROUP_ALL_COLS);
     }
 
-    /** 元信息/状态部分更新：null 表示不修改（activated_date 传 null 表示不改；需清空时由调用方走 clearActivatedDate） */
-    public static void updateGroupFields(long id, String title, String status, String scenario, String note, LocalDate activatedDate) {
+    public static List<Map<String, Object>> listPublishedChapters(long cUserId) {
+        return RowUtil.norms(DaoSupport.enTrGroup().selectPublishedChapters(cUserId), CHAPTER_LIST_COLS);
+    }
+
+    public static boolean publishChapter(long id) {
+        return DaoSupport.enTrGroup().publishChapter(id) > 0;
+    }
+
+    public static void unpublishChapter(long id) {
+        DaoSupport.enTrGroup().update(Wrappers.lambdaUpdate(EnTrGroup.class)
+                .eq(EnTrGroup::getId, id)
+                .set(EnTrGroup::getStatus, "draft")
+                .set(EnTrGroup::getActivatedDate, null));
+    }
+
+    /** 章节信息部分更新，null 表示不修改。 */
+    public static void updateGroupFields(long id, String title, String scenario, String note) {
         DaoSupport.enTrGroup().update(Wrappers.lambdaUpdate(EnTrGroup.class)
                 .eq(EnTrGroup::getId, id)
                 .set(title != null, EnTrGroup::getTitle, title)
-                .set(status != null, EnTrGroup::getStatus, status)
                 .set(scenario != null, EnTrGroup::getScenario, scenario)
-                .set(note != null, EnTrGroup::getNote, note)
-                .set(activatedDate != null, EnTrGroup::getActivatedDate, activatedDate));
+                .set(note != null, EnTrGroup::getNote, note));
     }
 
     /** 来源改写：manual → import / llm（首次批量填充时定型） */
@@ -76,13 +90,6 @@ public final class TranslateDao {
         DaoSupport.enTrGroup().update(Wrappers.lambdaUpdate(EnTrGroup.class)
                 .eq(EnTrGroup::getId, id)
                 .set(EnTrGroup::getSource, source));
-    }
-
-    /** activated_date 显式置空（B 端撤销强制发布 / 退回草稿） */
-    public static void clearActivatedDate(long id) {
-        DaoSupport.enTrGroup().update(Wrappers.lambdaUpdate(EnTrGroup.class)
-                .eq(EnTrGroup::getId, id)
-                .set(EnTrGroup::getActivatedDate, null));
     }
 
     /** 删组：句子由外键 ON DELETE CASCADE 级联删；提交记录保留（句子 id 仍可追溯，JOIN 为 null） */
@@ -99,45 +106,6 @@ public final class TranslateDao {
                         .orderByDesc(EnTrGroup::getId)
                         .last("LIMIT 1"));
         return rows.isEmpty() ? null : RowUtil.row(rows.get(0), GROUP_ALL_COLS);
-    }
-
-    /** 是否已有某天激活的组（定时任务幂等守护） */
-    public static boolean hasActivatedOn(LocalDate date) {
-        Long n = DaoSupport.enTrGroup().selectCount(
-                Wrappers.lambdaQuery(EnTrGroup.class)
-                        .eq(EnTrGroup::getStatus, "used")
-                        .eq(EnTrGroup::getActivatedDate, date));
-        return n != null && n > 0;
-    }
-
-    /** 入队队列的队首（status='queued' 中 created_at 最早、同刻 id 最小）：无则 null */
-    public static Map<String, Object> firstQueuedGroup() {
-        List<EnTrGroup> rows = DaoSupport.enTrGroup().selectList(
-                Wrappers.lambdaQuery(EnTrGroup.class)
-                        .eq(EnTrGroup::getStatus, "queued")
-                        .orderByAsc(EnTrGroup::getCreatedAt)
-                        .orderByAsc(EnTrGroup::getId)
-                        .last("LIMIT 1"));
-        return rows.isEmpty() ? null : RowUtil.row(rows.get(0), GROUP_ALL_COLS);
-    }
-
-    /** queued 组数量（B 端概览/日志用） */
-    public static long countQueued() {
-        Long n = DaoSupport.enTrGroup().selectCount(
-                Wrappers.lambdaQuery(EnTrGroup.class).eq(EnTrGroup::getStatus, "queued"));
-        return n == null ? 0 : n;
-    }
-
-    /**
-     * 激活队首组（CAS 语义）：仅当该组仍为 queued 时置 used + activated_date，返回受影响行数。
-     * 并发/重复触发下只会有一个调用成功（affected=1），其余为 0。
-     */
-    public static int activateGroup(long id, LocalDate date) {
-        return DaoSupport.enTrGroup().update(Wrappers.lambdaUpdate(EnTrGroup.class)
-                .eq(EnTrGroup::getId, id)
-                .eq(EnTrGroup::getStatus, "queued")
-                .set(EnTrGroup::getStatus, "used")
-                .set(EnTrGroup::getActivatedDate, date));
     }
 
     // ================= en_tr_sentences =================
@@ -212,10 +180,10 @@ public final class TranslateDao {
     // ================= en_tr_submissions =================
 
     /** upsert：同 (c_user_id, sentence_id, submit_date) 覆盖旧判分结果（去重覆盖核心） */
-    public static void upsertSubmission(long cUserId, long sentenceId, long groupId, LocalDate submitDate,
+    public static int upsertSubmission(long cUserId, long sentenceId, long groupId, LocalDate submitDate,
                                         String enText, Integer accurate, Integer score, String corrected,
                                         String explanation, String errorsJson, String model) {
-        DaoSupport.enTrSubmission().upsert(cUserId, sentenceId, groupId, submitDate, enText, accurate, score,
+        return DaoSupport.enTrSubmission().upsert(cUserId, sentenceId, groupId, submitDate, enText, accurate, score,
                 corrected, explanation, errorsJson, model);
     }
 
@@ -225,6 +193,10 @@ public final class TranslateDao {
         QueryWrapper<EnTrSubmission> w = new QueryWrapper<>();
         w.eq("c_user_id", cUserId).eq("submit_date", date).in("sentence_id", sentenceIds);
         return RowUtil.rows(DaoSupport.enTrSubmission().selectList(w), SUB_ALL_COLS);
+    }
+
+    public static List<Map<String, Object>> listLatestChapterSubmissions(long cUserId, long groupId) {
+        return RowUtil.norms(DaoSupport.enTrSubmission().selectLatestByChapter(cUserId, groupId), SUB_ALL_COLS);
     }
 
     /** 某用户某天全部提交（JOIN 句子/组，历史查询） */
@@ -243,15 +215,6 @@ public final class TranslateDao {
         w.select("submit_date", "COUNT(*) AS cnt", "SUM(CASE WHEN accurate = 1 THEN 1 ELSE 0 END) AS ok");
         w.eq("c_user_id", cUserId).ge("submit_date", from).groupBy("submit_date").orderByAsc("submit_date");
         return DaoSupport.enTrSubmission().selectMaps(w);
-    }
-
-    /** 自 from 起已激活的组（含 activated_date），用于推算「当天本应做几句」 */
-    public static List<Map<String, Object>> activatedGroupsSince(LocalDate from) {
-        return RowUtil.rows(DaoSupport.enTrGroup().selectList(
-                Wrappers.lambdaQuery(EnTrGroup.class)
-                        .eq(EnTrGroup::getStatus, "used")
-                        .ge(EnTrGroup::getActivatedDate, from)
-                        .orderByAsc(EnTrGroup::getActivatedDate)), GROUP_ALL_COLS);
     }
 
     /**

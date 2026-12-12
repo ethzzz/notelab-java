@@ -1190,3 +1190,9 @@ key#1 401 \Invalid API-key\、key#2 403 \AccessDenied.Unpurchased\（密钥有�
 - **根因**：`BlogViewWhitelist.posts()` 只收集 `.md`；博客仓已全量转 `.mdx`（服务器 228 篇 mdx / 0 篇 md），白名单为空。
 - **修复**：扫描 `src/content/posts` 时同时接受 `.mdx`（去 4 字符后缀）与 `.md`（去 3 字符后缀）。
 - **验收**：生产环境 `POST /api/blog/public/view`（slug=`nextjs-roadmap-04-data-fetching-caching`）→ 200 `{"views":1}`；浏览器进入文章页 POST 200、浏览数正常显示。
+
+## 2026-12-12 英语翻译改为按章节练习
+
+- Admin 按场景维护章节，按简单、普通、困难录入或通过 `notelab-translate` 生成题目，并即时发布或下架。
+- C 端从 `/api/translate/chapters` 读取全部已发布章节，按难度与题目排序逐题练习。旧的已激活题组可直接使用，已有译文按账号和题目回填最近一次提交。
+- 本地 MySQL 8 与 Java HTTP 联调通过。覆盖历史章节、跨日回填、两账号进度隔离、重复提交、手动与 AI 出题、发布和下架。生成测试使用模拟模型网关。

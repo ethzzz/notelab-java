@@ -2,9 +2,7 @@ package com.notelab.controller;
 
 import com.notelab.service.LlmGateway;
 
-import com.notelab.common.AppConfig;
 import com.notelab.common.ClientIp;
-import com.notelab.scheduler.TranslateScheduler;
 import com.notelab.service.PermService;
 import com.notelab.service.RateLimit;
 import com.notelab.service.TranslateService;
@@ -12,8 +10,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -25,8 +21,7 @@ import java.util.Set;
  * B 端「翻译句子库」管理：前缀 /api/admin/translate，AuthUtil（B 端 users）鉴权。
  * RBAC：页面权限码 page:/translate（超管天然放行，其余角色需在 /perm 分配）；
  * API 路由由 PermService 启动自动登记进 perm_routes。
- * 句子组状态机：draft 草稿 → queued 已入队（等 0 点激活）→ used 已激活；
- * 也支持 PUT 手动指定 activated_date 强制发布。
+ * 章节可随时发布或下架，历史 queued 组可直接发布。
  * 句子入库三通道：手动加句 / 批量导入（中文句末标点+换行切分）/ LLM 批量生成（分阶）。
  */
 @RestController
@@ -35,7 +30,6 @@ public class TranslateAdminController {
 
     /** 页面路由（RBAC 权限码 page:/translate） */
     private static final String PAGE_PATH = "/translate";
-    private static final Set<String> VALID_STATUS = Set.of("draft", "queued", "used");
     private static final Set<String> VALID_SOURCE = Set.of("manual", "import", "llm");
     private static final int MAX_TITLE_LEN = 120;
     private static final int MAX_ZH_LEN = 255;
@@ -63,7 +57,6 @@ public class TranslateAdminController {
     }
 
     public static class GenerateReq {
-        public String scenario;
         public String prompt;
         public Counts counts;
     }
@@ -94,8 +87,6 @@ public class TranslateAdminController {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("groups", TranslateService.listGroups());
         body.put("tiers", TranslateService.tiers());
-        body.put("queued", TranslateService.countQueued());
-        body.put("today", LocalDate.now().toString());
         return ResponseEntity.ok(body);
     }
 
@@ -148,10 +139,7 @@ public class TranslateAdminController {
         return ResponseEntity.ok(body);
     }
 
-    /**
-     * 改元信息 / 改状态（draft↔queued）/ 手动设 activated_date 强制发布。
-     * body 用 Map 以区分「字段缺省」与「显式置空」：activated_date 传空串/null 表示清空（退回草稿）。
-     */
+    /** 更新章节信息。发布状态由 publication 接口管理。 */
     @PutMapping("/groups/{id}")
     public ResponseEntity<Map<String, Object>> updateGroup(@PathVariable long id,
                                                            @RequestBody(required = false) Map<String, Object> body,
@@ -173,34 +161,10 @@ public class TranslateAdminController {
         }
         String scenario = req.containsKey("scenario") ? trimTo(str(req.get("scenario")), 60) : null;
         String note = req.containsKey("note") ? trimTo(str(req.get("note")), 255) : null;
-        String status = null;
-        if (req.containsKey("status") && !str(req.get("status")).isEmpty()) {
-            String s = str(req.get("status"));
-            if (!VALID_STATUS.contains(s)) {
-                return ResponseEntity.status(400).body(Map.of("error", "status 仅支持 draft/queued/used"));
-            }
-            status = s;
+        if (title == null && scenario == null && note == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "请提供章节标题、场景或备注"));
         }
-        LocalDate activatedDate = null;
-        boolean clearDate = false;
-        if (req.containsKey("activated_date")) {
-            String raw = str(req.get("activated_date"));
-            if (raw.isEmpty()) {
-                clearDate = true;
-            } else {
-                try {
-                    activatedDate = LocalDate.parse(raw);
-                } catch (DateTimeParseException e) {
-                    return ResponseEntity.status(400).body(Map.of("error", "activated_date 格式应为 YYYY-MM-DD"));
-                }
-            }
-        }
-        // 未显式给 status 时：设日期 = 强制发布(used)，清日期 = 退回草稿(draft)
-        if (status == null && activatedDate != null) status = "used";
-        if (status == null && clearDate) status = "draft";
-
-        TranslateService.updateGroupFields(id, title, status, scenario, note, activatedDate);
-        if (clearDate) TranslateService.clearActivatedDate(id);
+        TranslateService.updateGroupFields(id, title, scenario, note);
         return ResponseEntity.ok(Map.of("ok", true, "group", TranslateService.getGroup(id)));
     }
 
@@ -215,33 +179,31 @@ public class TranslateAdminController {
         return ResponseEntity.ok(Map.of("ok", true));
     }
 
-    /** 入队：置 status='queued'，等 0 点定时任务激活 */
-    @PostMapping("/groups/{id}/queue")
-    public ResponseEntity<Map<String, Object>> queueGroup(@PathVariable long id, HttpServletRequest request) {
+    public record PublicationReq(Boolean published) {}
+
+    @PutMapping("/groups/{id}/publication")
+    public ResponseEntity<Map<String, Object>> setPublication(@PathVariable long id,
+                                                               @RequestBody PublicationReq req,
+                                                               HttpServletRequest request) {
         Map<String, Object> me = AuthUtil.user(request);
         if (me == null) return AuthUtil.unauth();
         if (!allowed(me)) return forbidden();
         Map<String, Object> group = TranslateService.getGroup(id);
         if (group == null) return ResponseEntity.status(404).body(Map.of("error", "句子组不存在"));
-        if (TranslateService.countSentences(id) == 0) {
-            return ResponseEntity.status(400).body(Map.of("error", "句子组为空，请先添加句子再入队"));
+        if (req.published() == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "请指定是否发布"));
         }
-        if ("used".equals(group.get("status"))) {
-            return ResponseEntity.status(400).body(Map.of("error", "该组已激活，无需入队"));
+        if (req.published()) {
+            if (!TranslateService.publishChapter(id)
+                    && !("used".equals(group.get("status")) && TranslateService.countSentences(id) > 0)) {
+                return ResponseEntity.badRequest().body(Map.of("error", "请至少添加一道题再发布"));
+            }
+        } else {
+            TranslateService.unpublishChapter(id);
         }
-        TranslateService.updateGroupFields(id, null, "queued", null, null, null);
-        return ResponseEntity.ok(Map.of("ok", true, "group", TranslateService.getGroup(id),
-                "queued", TranslateService.countQueued()));
-    }
-
-    /** 手动补跑激活（与 0 点定时任务同一逻辑，幂等）：当天已激活则不重复 */
-    @PostMapping("/activate-today")
-    public ResponseEntity<Map<String, Object>> activateToday(HttpServletRequest request) {
-        Map<String, Object> me = AuthUtil.user(request);
-        if (me == null) return AuthUtil.unauth();
-        if (!allowed(me)) return forbidden();
-        Map<String, Object> r = TranslateScheduler.activateToday(LocalDate.now());
-        return ResponseEntity.ok(r);
+        Map<String, Object> updated = TranslateService.getGroup(id);
+        return updated == null ? ResponseEntity.status(404).body(Map.of("error", "章节不存在"))
+                : ResponseEntity.ok(Map.of("ok", true, "group", updated));
     }
 
     // ================= 句子 =================
@@ -361,7 +323,7 @@ public class TranslateAdminController {
     }
 
     /**
-     * LLM 批量生成：{scenario, prompt, counts:{t1,t2,t3}} → 分阶中文句（10-50 字，可附参考英文）。
+     * 按章节场景和各难度数量生成中文句及参考英文。
      * 生成结果直接入库；失败优雅降级为明确 error（不冒泡 500）。
      * 限流：同 IP 6 次 / 300s（对齐 trpg 生成，避免刷模型配额）。
      */
@@ -386,7 +348,8 @@ public class TranslateAdminController {
             return ResponseEntity.status(429).body(Map.of("error", "生成过于频繁，请 5 分钟后再试"));
         }
         boolean emptyBefore = TranslateService.countSentences(id) == 0;
-        String scenario = trimTo(req.scenario, 60);
+        String scenario = str(group.get("scenario"));
+        if (scenario.isEmpty()) scenario = str(group.get("title"));
         String prompt = trimTo(req.prompt, 500);
 
         List<TranslateService.Generated> items;
@@ -402,21 +365,23 @@ public class TranslateAdminController {
         int skipped = 0;
         // 按阶梯顺序入库，sort_order 自动追加到该阶梯末尾
         Set<String> seen = new LinkedHashSet<>();
+        Map<Integer, Integer> insertedCounts = new LinkedHashMap<>();
         for (TranslateService.Generated g : items) {
             String zh = g.zhText.length() > MAX_ZH_LEN ? g.zhText.substring(0, MAX_ZH_LEN) : g.zhText;
-            if (!seen.add(zh) || TranslateService.sentenceExists(id, zh)) {
+            if (insertedCounts.getOrDefault(g.tier, 0) >= counts.getOrDefault(g.tier, 0)
+                    || !seen.add(zh) || TranslateService.sentenceExists(id, zh)) {
                 skipped++;
                 continue;
             }
             long sid = TranslateService.createSentence(id, g.tier, zh, g.refEn == null || g.refEn.isBlank() ? null : g.refEn, null);
             Map<String, Object> row = TranslateService.getSentence(sid);
-            if (row != null) inserted.add(row);
+            if (row != null) {
+                inserted.add(row);
+                insertedCounts.merge(g.tier, 1, Integer::sum);
+            }
         }
         if (emptyBefore && !inserted.isEmpty()) {
             setSourceIfManual(id, "llm");
-            if (!scenario.isEmpty()) {
-                TranslateService.updateGroupFields(id, null, null, scenario, null, null);
-            }
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("ok", true);

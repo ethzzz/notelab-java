@@ -15,11 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * C 端「每日英语翻译练习」：前缀 /api/translate，全部经 CAuthUtil（notelab_c_session）。
- *  - GET  /today                 当天激活组 + 分阶句子 + 当前用户既有提交（回填）
- *  - POST /submit                逐句提交英文译文 → 大模型判分 → upsert（同人同日同句覆盖）
- *  - GET  /history?date=YYYY-MM-DD 当前用户某天提交列表
- * 判分/上游异常一律优雅降级为明确 error（不冒泡 500）。
+ * C 端英语翻译练习。已发布章节按用户回填进度，提交保留每日记录。
  */
 @RestController
 @RequestMapping("/api/translate")
@@ -33,8 +29,25 @@ public class TranslateController {
         public String en_text;
     }
 
-    // ================= 当日内容 =================
+    @GetMapping("/chapters")
+    public ResponseEntity<Map<String, Object>> chapters(HttpServletRequest request) {
+        Map<String, Object> user = CAuthUtil.user(request);
+        if (user == null) return CAuthUtil.unauth();
+        return ResponseEntity.ok(Map.of("chapters", TranslateService.publishedChapters(CAuthUtil.userId(user))));
+    }
 
+    @GetMapping("/chapters/{id}")
+    public ResponseEntity<Map<String, Object>> chapter(@PathVariable long id, HttpServletRequest request) {
+        Map<String, Object> user = CAuthUtil.user(request);
+        if (user == null) return CAuthUtil.unauth();
+        Map<String, Object> payload = TranslateService.chapterPayload(CAuthUtil.userId(user), id);
+        return payload == null
+                ? ResponseEntity.status(404).body(Map.of("error", "章节不存在或未发布"))
+                : ResponseEntity.ok(payload);
+    }
+
+    /** 旧客户端兼容入口。 */
+    @Deprecated
     @GetMapping("/today")
     public ResponseEntity<Map<String, Object>> today(HttpServletRequest request) {
         Map<String, Object> user = CAuthUtil.user(request);
@@ -62,16 +75,8 @@ public class TranslateController {
             return ResponseEntity.status(400).body(Map.of("error", "译文最多 " + MAX_EN_LEN + " 字"));
         }
         LocalDate today = LocalDate.now();
-        // 句子必须存在且属于当天激活组（否则视为非法提交）
-        Map<String, Object> group = TranslateService.getActivatedGroup(today);
-        if (group == null) return ResponseEntity.status(400).body(Map.of("error", "今日暂无练习内容"));
-        Map<String, Object> sentence = TranslateService.getSentence(req.sentence_id);
-        if (sentence == null) return ResponseEntity.status(400).body(Map.of("error", "句子不存在"));
-        long gid = ((Number) group.get("id")).longValue();
-        Object sGroup = sentence.get("group_id");
-        if (sGroup == null || ((Number) sGroup).longValue() != gid) {
-            return ResponseEntity.status(400).body(Map.of("error", "该句子不属于今日练习"));
-        }
+        Map<String, Object> sentence = TranslateService.publishedSentence(req.sentence_id);
+        if (sentence == null) return ResponseEntity.status(404).body(Map.of("error", "题目不存在或章节未发布"));
         String zh = String.valueOf(sentence.get("zh_text"));
         String ref = sentence.get("ref_en") == null ? "" : String.valueOf(sentence.get("ref_en"));
 
@@ -80,11 +85,9 @@ public class TranslateController {
 
         long uid = CAuthUtil.userId(user);
         try {
-            // upsert：靠 uk_user_sentence_date 唯一键，重复提交同句覆盖旧判分结果
-            // manual 模式（无参考译文 + AI 不可用）下 accurate/score 为 null，表示"未判分"
-            TranslateService.upsertSubmission(uid, req.sentence_id, gid, today, en,
-                    grade.accurate == null ? null : (grade.accurate ? 1 : 0), grade.score,
-                    grade.corrected, grade.explanation, grade.errorsJson, grade.model);
+            if (!TranslateService.saveGrade(uid, sentence, today, en, grade)) {
+                return ResponseEntity.status(404).body(Map.of("error", "题目不存在或章节未发布"));
+            }
         } catch (Exception e) {
             return ResponseEntity.status(500).body(Map.of("error", "保存判分结果失败，请稍后重试"));
         }
@@ -115,7 +118,7 @@ public class TranslateController {
 
     /**
      * 进度 / 习惯闭环：GET /progress?days=90
-     * 每日完成量 + 正确量 + 当天应做量、连续打卡天数、弱项（错误类型）分布、总体统计。
+     * 每日完成量、正确量、连续练习天数、弱项分布与总体统计。
      * **纯只读聚合，不依赖大模型** —— key 不可用时照样能看进度。
      */
     @GetMapping("/progress")
