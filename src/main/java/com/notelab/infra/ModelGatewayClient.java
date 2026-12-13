@@ -2,9 +2,13 @@ package com.notelab.infra;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.notelab.common.JsonUtil;
+import com.notelab.common.RequestLoggingFilter;
 import com.notelab.infra.LlmTransport.Handler;
 import com.notelab.infra.LlmTransport.ToolCall;
 import com.notelab.infra.LlmTransport.ToolTurn;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -27,6 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Model Gateway 项目 API。模型别名授权与供应商选择由网关处理。 */
 public final class ModelGatewayClient {
+    private static final Logger log = LoggerFactory.getLogger(ModelGatewayClient.class);
     private static final ScheduledThreadPoolExecutor STREAM_TIMEOUTS = new ScheduledThreadPoolExecutor(1, r -> {
         Thread thread = new Thread(r, "model-gateway-stream-timeout");
         thread.setDaemon(true);
@@ -93,6 +98,7 @@ public final class ModelGatewayClient {
         try {
             var response = send(req, HttpResponse.BodyHandlers.ofString());
             status = response.statusCode();
+            logFallbackIfNeeded(alias, response);
             if (status != 200) throw new LlmException(status, response.body());
             JsonNode json = parse(response.body());
             usage = Usage.from(json.path("usage"));
@@ -123,6 +129,7 @@ public final class ModelGatewayClient {
         try {
             var response = send(req, HttpResponse.BodyHandlers.ofInputStream());
             status = response.statusCode();
+            logFallbackIfNeeded(alias, response);
             try (InputStream input = response.body()) {
                 var timedOut = new AtomicBoolean();
                 var timeout = STREAM_TIMEOUTS.schedule(() -> {
@@ -223,8 +230,20 @@ public final class ModelGatewayClient {
 
     private HttpRequest.Builder request(String path, int timeoutSec) {
         if (!configured()) throw new LlmException(503, "未配置 model-gateway 项目连接");
-        return HttpRequest.newBuilder(api.resolve(path)).timeout(Duration.ofSeconds(timeoutSec))
+        HttpRequest.Builder builder = HttpRequest.newBuilder(api.resolve(path))
+                .timeout(Duration.ofSeconds(timeoutSec))
                 .header("Authorization", "Bearer " + projectKey);
+        String rid = MDC.get(RequestLoggingFilter.RID_MDC_KEY);
+        if (rid != null && !rid.isBlank()) {
+            builder.header(RequestLoggingFilter.RID_HEADER, rid);
+        }
+        return builder;
+    }
+
+    private static void logFallbackIfNeeded(String alias, HttpResponse<?> response) {
+        if ("1".equals(response.headers().firstValue("X-Gateway-Fallback").orElse(""))) {
+            log.info("model-gateway 已自动切换至备选模型（alias={}，status={}）", alias, response.statusCode());
+        }
     }
 
     private <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> handler) {
