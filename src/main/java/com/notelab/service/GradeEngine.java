@@ -59,13 +59,16 @@ public final class GradeEngine {
     /** 判分入口：永不抛异常（大模型失败自动降级），调用方可直接使用 */
     public static Grade grade(String zh, String en, String ref) {
         String alias = LlmGateway.translateAlias();
-        if (LlmHealth.available(alias)) {
+        // 不再先发同步 ping 探活：直接走真实批改请求（90s 超时，给慢思考模型与网关 Fallback 充足时间），
+        // 仅在网关未配置或 5 分钟熔断期内直接降级本地对照。
+        if (LlmHealth.configured() && !LlmHealth.isCircuitOpen(alias)) {
             try {
                 TranslateService.Grade g = TranslateService.grade(zh, en, ref);
+                LlmHealth.markUp(alias);
                 return new Grade("llm", g.accurate, g.score, g.corrected, g.explanation,
                         g.errors, g.errorsJson, g.model);
             } catch (Exception e) {
-                // 探测说可用但实际失败：只标记翻译专用路由不可用，缓存期内走本地对照且不污染全站默认路由
+                // 真实批改失败：只熔断翻译专用路由 5 分钟，不污染全站默认路由
                 LlmHealth.markDown(alias, "判分调用失败：" + e.getMessage());
             }
         }

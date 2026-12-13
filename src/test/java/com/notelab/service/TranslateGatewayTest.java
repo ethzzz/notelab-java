@@ -79,16 +79,18 @@ class TranslateGatewayTest {
     }
 
     @Test
-    void gradeEngineFallsBackLocallyWhenTranslateRouteUnavailableWithoutAffectingDefaultRoute() {
+    void gradeEngineUsesCircuitBreakerWithoutPreProbeAndIsolatesDefaultRoute() {
         String translateAlias = LlmGateway.translateAlias();
+        AtomicInteger probeCalls = new AtomicInteger();
         LlmHealth.configure(() -> true, LlmGateway.DEFAULT_ALIAS, (alias, timeoutSec) -> {
-            if (translateAlias.equals(alias)) {
-                throw new LlmException(404, "route not found");
-            }
+            probeCalls.incrementAndGet();
             return "pong";
         });
 
         assertTrue(LlmHealth.available());
+        assertEquals(1, probeCalls.get());
+        // 未熔断时直接发起真实批改（无需前置 ping 探活）；测试环境未配置客户端时降级本地并熔断该路由
+        assertFalse(LlmHealth.isCircuitOpen(translateAlias));
 
         GradeEngine.Grade local = GradeEngine.grade(
                 "今天天气很好。",
@@ -98,10 +100,18 @@ class TranslateGatewayTest {
         assertEquals("local", local.mode);
         assertEquals("local-diff", local.model);
         assertNotNull(local.score);
-        // 翻译路由降级不污染全站默认路由可用性
+        // 没有触发额外的同步 ping 探活，且翻译路由已进入熔断、不污染全站默认路由
+        assertEquals(1, probeCalls.get());
+        assertTrue(LlmHealth.isCircuitOpen(translateAlias));
         assertTrue(LlmHealth.available());
         assertFalse(LlmHealth.available(translateAlias));
 
+        // 真实调用成功回填 markUp 后立刻解除熔断
+        LlmHealth.markUp(translateAlias);
+        assertFalse(LlmHealth.isCircuitOpen(translateAlias));
+        assertTrue(LlmHealth.available(translateAlias));
+
+        LlmHealth.markDown(translateAlias, "模拟熔断");
         GradeEngine.Grade manual = GradeEngine.grade("今天天气很好。", "The weather is nice today.", "");
         assertEquals("manual", manual.mode);
         assertEquals("manual", manual.model);

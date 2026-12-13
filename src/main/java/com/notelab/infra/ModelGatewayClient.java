@@ -79,6 +79,9 @@ public final class ModelGatewayClient {
 
     public ToolTurn complete(String alias, List<? extends Map<String, ?>> messages, Completion options) {
         Map<String, Object> body = payload(alias, messages, false, options.disableThinking());
+        if (options.maxTokens() != null && options.maxTokens() > 0) {
+            body.put("max_tokens", options.maxTokens());
+        }
         if (options.tools() != null && !options.tools().isEmpty()) {
             body.put("tools", options.tools());
             if (options.toolChoice() != null) body.put("tool_choice", options.toolChoice());
@@ -102,7 +105,12 @@ public final class ModelGatewayClient {
     }
 
     public record Completion(List<Map<String, Object>> tools, Object toolChoice,
-                             int timeoutSec, boolean disableThinking) {}
+                             int timeoutSec, boolean disableThinking, Integer maxTokens) {
+        public Completion(List<Map<String, Object>> tools, Object toolChoice,
+                          int timeoutSec, boolean disableThinking) {
+            this(tools, toolChoice, timeoutSec, disableThinking, null);
+        }
+    }
 
     public String stream(String alias, List<Map<String, String>> messages, int timeoutSec,
                          boolean disableThinking, Handler handler) {

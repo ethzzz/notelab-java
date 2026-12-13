@@ -21,8 +21,14 @@ public final class LlmGateway {
     private LlmGateway() {}
 
     public static void wireInfraHooks() {
-        LlmHealth.configure(CLIENT::configured, DEFAULT_ALIAS, (alias, timeoutSec) ->
-                chat(alias, List.of(Map.of("role", "user", "content", "ping")), timeoutSec));
+        LlmHealth.configure(CLIENT::configured, DEFAULT_ALIAS, LlmGateway::ping);
+    }
+
+    /** 轻量探活调用：限制 max_tokens=1 降低免费/思考模型的探测耗时与 token 消耗。 */
+    public static String ping(String alias, int timeoutSec) {
+        LlmUsageService.assertWithinDaily();
+        return CLIENT.complete(alias, List.of(Map.of("role", "user", "content", "ping")),
+                new Completion(null, null, timeoutSec, false, 1)).content();
     }
 
     public static String chat(String alias, List<Map<String, String>> messages, int timeoutSec) {

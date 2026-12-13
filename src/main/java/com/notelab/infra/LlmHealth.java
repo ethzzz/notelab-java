@@ -17,7 +17,7 @@ public final class LlmHealth {
     private static final Logger log = LoggerFactory.getLogger(LlmHealth.class);
 
     private static final long TTL_MS = 5 * 60 * 1000L;
-    private static final int PROBE_TIMEOUT_SEC = 10;
+    private static final int PROBE_TIMEOUT_SEC = 20;
 
     private static final ConcurrentHashMap<String, ProbeState> STATES = new ConcurrentHashMap<>();
 
@@ -84,6 +84,27 @@ public final class LlmHealth {
             Result r = configured() ? doProbe(key) : new Result(false, "未配置 model-gateway 项目连接");
             apply(key, st, r.available, r.reason);
             return r;
+        }
+    }
+
+    /**
+     * 只读熔断状态：仅当缓存期内明确失败（{@code available == false}）时返回 true；
+     * 未探测过或缓存已过期时返回 false，允许业务直接发真实请求（避免前置 ping 探活误杀慢模型或阻断网关 Fallback）。
+     */
+    public static boolean isCircuitOpen(String alias) {
+        String key = normalizeAlias(alias);
+        ProbeState st = STATES.get(key);
+        if (st == null) return false;
+        Boolean v = st.available;
+        return Boolean.FALSE.equals(v) && System.currentTimeMillis() - st.checkedAt < TTL_MS;
+    }
+
+    /** 外部（真实业务调用成功）显式刷新该别名为可用，避免后续状态查询重复发 ping。 */
+    public static void markUp(String alias) {
+        String key = normalizeAlias(alias);
+        ProbeState st = stateOf(key);
+        synchronized (st) {
+            apply(key, st, true, "");
         }
     }
 
