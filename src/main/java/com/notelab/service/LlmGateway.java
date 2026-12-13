@@ -9,14 +9,21 @@ import com.notelab.infra.ModelGatewayClient.Completion;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /** NoteLab 的模型入口，统一执行业务额度检查，再按模型别名调用网关。 */
 public final class LlmGateway {
     public static final String DEFAULT_ALIAS = "notelab-chat";
     /** 每日英语翻译练习（判分 + 批量生成）专用路由别名，可在网关独立绑定免费模型。 */
     public static final String DEFAULT_TRANSLATE_ALIAS = "notelab-translate";
+    static final long MODELS_CACHE_TTL_MS = 60_000L;
     private static final ModelGatewayClient CLIENT = new ModelGatewayClient(
             AppConfig.modelGatewayBaseUrl(), AppConfig.modelGatewayProjectKey(), LlmUsageService::record);
+    private static final Object MODELS_LOCK = new Object();
+    private static volatile CachedModels cachedModels;
+
+    private record CachedModels(List<String> models, long fetchedAt) {}
 
     private LlmGateway() {}
 
@@ -68,8 +75,41 @@ public final class LlmGateway {
         return stream(alias, messages, timeoutSec, false, handler);
     }
 
+    /** 获取当前项目已授权的模型别名列表（60 秒内存缓存，避免每次对话与请求重复往返网关）。 */
     public static List<String> models() {
-        return available() ? CLIENT.models() : List.of();
+        return models(false);
+    }
+
+    /** 绕过本地缓存立即从网关拉取最新授权模型列表，并刷新缓存（供管理端手动刷新使用）。 */
+    public static List<String> refreshModels() {
+        return models(true);
+    }
+
+    public static List<String> models(boolean forceRefresh) {
+        if (!available()) return List.of();
+        return loadModels(forceRefresh, CLIENT::models, System::currentTimeMillis);
+    }
+
+    static List<String> loadModels(boolean forceRefresh, Supplier<List<String>> fetcher, LongSupplier clock) {
+        long now = clock.getAsLong();
+        CachedModels snap = cachedModels;
+        if (!forceRefresh && snap != null && now - snap.fetchedAt() < MODELS_CACHE_TTL_MS) {
+            return snap.models();
+        }
+        synchronized (MODELS_LOCK) {
+            now = clock.getAsLong();
+            snap = cachedModels;
+            if (!forceRefresh && snap != null && now - snap.fetchedAt() < MODELS_CACHE_TTL_MS) {
+                return snap.models();
+            }
+            List<String> fresh = List.copyOf(fetcher.get());
+            cachedModels = new CachedModels(fresh, now);
+            return fresh;
+        }
+    }
+
+    static void clearModelsCache() {
+        cachedModels = null;
     }
 
     public static String defaultModelId() {

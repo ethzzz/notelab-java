@@ -15,6 +15,47 @@ class TranslateGatewayTest {
     @AfterEach
     void resetHealthHooks() {
         LlmGateway.wireInfraHooks();
+        LlmGateway.clearModelsCache();
+    }
+
+    @Test
+    void modelsCacheServesWithinTtlAndSupportsForceRefresh() {
+        LlmGateway.clearModelsCache();
+        AtomicInteger calls = new AtomicInteger();
+        long[] clock = {1_000L};
+
+        var first = LlmGateway.loadModels(false, () -> {
+            int n = calls.incrementAndGet();
+            return n == 1 ? java.util.List.of("notelab-chat") : java.util.List.of("notelab-chat", "notelab-translate");
+        }, () -> clock[0]);
+        assertEquals(java.util.List.of("notelab-chat"), first);
+        assertEquals(1, calls.get());
+
+        // TTL 内命中缓存，不重复打网关
+        clock[0] += 30_000L;
+        var cached = LlmGateway.loadModels(false, () -> {
+            calls.incrementAndGet();
+            return java.util.List.of("unexpected");
+        }, () -> clock[0]);
+        assertEquals(java.util.List.of("notelab-chat"), cached);
+        assertEquals(1, calls.get());
+
+        // forceRefresh 强制绕过缓存并刷新
+        var refreshed = LlmGateway.loadModels(true, () -> {
+            calls.incrementAndGet();
+            return java.util.List.of("notelab-chat", "notelab-translate");
+        }, () -> clock[0]);
+        assertEquals(java.util.List.of("notelab-chat", "notelab-translate"), refreshed);
+        assertEquals(2, calls.get());
+
+        // TTL 过期后自动重新拉取
+        clock[0] += LlmGateway.MODELS_CACHE_TTL_MS + 1;
+        var expired = LlmGateway.loadModels(false, () -> {
+            calls.incrementAndGet();
+            return java.util.List.of("notelab-chat", "notelab-translate", "free-extra");
+        }, () -> clock[0]);
+        assertEquals(3, expired.size());
+        assertEquals(3, calls.get());
     }
 
     @Test

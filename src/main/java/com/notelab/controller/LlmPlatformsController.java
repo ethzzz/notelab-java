@@ -28,7 +28,7 @@ public class LlmPlatformsController {
         String alias = LlmGateway.DEFAULT_ALIAS;
         String translateAlias = LlmGateway.translateAlias();
         try {
-            List<String> models = LlmGateway.models();
+            List<String> models = LlmGateway.refreshModels();
             return ResponseEntity.ok(Map.of("configured", configured, "defaultAlias", alias,
                     "translateAlias", translateAlias, "models", models, "error", ""));
         } catch (LlmException e) {

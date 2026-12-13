@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.LinkedHashMap;
@@ -17,12 +18,13 @@ import java.util.Map;
 @RequestMapping("/api")
 public class ModelsController {
     @GetMapping("/models")
-    public ResponseEntity<Map<String, Object>> models(HttpServletRequest request) {
+    public ResponseEntity<Map<String, Object>> models(@RequestParam(required = false) String force,
+                                                      HttpServletRequest request) {
         if (AuthUtil.user(request) == null) return AuthUtil.unauth();
 
         List<String> ids;
         try {
-            ids = LlmGateway.models();
+            ids = "1".equals(force) ? LlmGateway.refreshModels() : LlmGateway.models();
         } catch (LlmException e) {
             return ResponseEntity.status(502).body(Map.of("error", e.messageFull()));
         }
