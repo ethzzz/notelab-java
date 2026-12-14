@@ -119,7 +119,8 @@ public final class PermGuard {
             "/api/c/config",            // 外壳首屏配置（背景图等），登录前就要用，只读
             "/api/c/spire/content",     // 爬塔已发布内容快照（匿名也要能玩）
             "/api/c/loot/content",      // 摸金已发布内容快照
-            "/api/c/game/access"        // 哪些游戏需要登录：游戏页据此决定挂不挂登录墙
+            "/api/c/game/access",       // 哪些游戏需要登录：游戏页据此决定挂不挂登录墙
+            "/api/c/rtc"                // C 端 WebRTC P2P 快传信令（免登录可用；自带房间上限 + IP 节流 + 32KB 载荷校验）
     );
 
     /** 该 api 路径是否是公开端点（精确等于该前缀，或位于其下） */
