@@ -191,6 +191,18 @@ public final class AppConfig {
         return get("MYSQL_DB", "notelab");
     }
 
+    public static String redisPassword() {
+        return get("REDIS_PASSWORD", "");
+    }
+
+    public static int redisDb() {
+        try {
+            return Integer.parseInt(get("REDIS_DB", "0"));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
     /** 数据目录（RAG 上传文件），默认 ./data */
     public static Path dataDir() {
         Path p = Paths.get(get("NOTELAB_DATA_DIR", "data")).toAbsolutePath();

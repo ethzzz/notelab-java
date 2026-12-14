@@ -21,6 +21,7 @@ final class DbSchema {
         communitySchema();
         communityNotificationSchema();
         communityReactionSchema();
+        studyRoadmapSchema();
     }
 
     /**
@@ -929,5 +930,111 @@ final class DbSchema {
                 "MCP 文件服务", "🔌", "MCP", "mcp",
                 "Model Context Protocol 工具示例：本地文件系统读写（stdio 方式），供支持 MCP 的客户端挂载",
                 "stdio://filesystem", "{\"command\":\"npx\",\"args\":[\"-y\",\"@modelcontextprotocol/server-filesystem\",\"/root/notelab-java/data\"]}", 0);
+    }
+
+    /**
+     * 学习路线进度中心（study_modules / study_items / c_study_progress）。
+     *
+     * <p>B 端 /admin/study-modules 配置模块与章节；C 端 /learn 展示并提供游客(localStorage)
+     * 与登录用户(MySQL + Redis)双轨进度追踪，登录后静默按并集合并。
+     */
+    private static void studyRoadmapSchema() {
+        Db.exec("""
+            CREATE TABLE IF NOT EXISTS study_modules (
+                id           BIGINT AUTO_INCREMENT PRIMARY KEY,
+                code         VARCHAR(64)  NOT NULL UNIQUE,
+                title        VARCHAR(120) NOT NULL,
+                group_name   VARCHAR(60)  NOT NULL DEFAULT '后端与运维',
+                icon         VARCHAR(24)  NOT NULL DEFAULT '🧭',
+                accent_color VARCHAR(24)  NOT NULL DEFAULT '#3b82f6',
+                description  VARCHAR(500) NOT NULL DEFAULT '',
+                overview_url VARCHAR(300) NOT NULL DEFAULT '',
+                sort_order   INT          NOT NULL DEFAULT 0,
+                enabled      TINYINT      NOT NULL DEFAULT 1,
+                created_at   DATETIME     DEFAULT CURRENT_TIMESTAMP,
+                updated_at   DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""");
+        Db.exec("""
+            CREATE TABLE IF NOT EXISTS study_items (
+                id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+                module_id   BIGINT       NOT NULL,
+                stage_name  VARCHAR(100) NOT NULL DEFAULT '基础阶段',
+                item_key    VARCHAR(120) NOT NULL,
+                title       VARCHAR(200) NOT NULL,
+                article_url VARCHAR(400) NOT NULL DEFAULT '',
+                est_minutes INT          NOT NULL DEFAULT 25,
+                sort_order  INT          NOT NULL DEFAULT 0,
+                enabled     TINYINT      NOT NULL DEFAULT 1,
+                created_at  DATETIME     DEFAULT CURRENT_TIMESTAMP,
+                updated_at  DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uk_module_item_key (module_id, item_key),
+                KEY idx_module_sort (module_id, sort_order, id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""");
+        Db.exec("""
+            CREATE TABLE IF NOT EXISTS c_study_progress (
+                id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+                c_user_id  BIGINT       NOT NULL,
+                module_id  BIGINT       NOT NULL,
+                item_id    BIGINT       NOT NULL,
+                status     TINYINT      NOT NULL DEFAULT 0,
+                note       VARCHAR(500) NOT NULL DEFAULT '',
+                updated_at DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uk_user_item (c_user_id, item_id),
+                KEY idx_user_module (c_user_id, module_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""");
+        seedStudyRoadmapsIfEmpty();
+    }
+
+    private static void seedStudyRoadmapsIfEmpty() {
+        Map<String, Object> row = Db.queryOne("SELECT COUNT(*) AS n FROM study_modules");
+        long n = row == null ? 0 : ((Number) row.get("n")).longValue();
+        if (n > 0) return;
+
+        // 1. Go 强引导实战教程（17 篇完整同步博客 Go 学习路线）
+        long goId = StudyRoadmapDao.createModule(
+                "golang", "Go 从零到独立开发服务", "后端与运维", "🐹", "#00add8",
+                "强引导实战教程：从 go mod、值语义、并发模型、pprof、标准库 HTTP 到鉴权缓存、毕业项目与独立挑战。",
+                "/blog/golang-roadmap/", 10, true);
+        String[][] goItems = {
+                {"总览", "golang-00", "00 · 总览：Go 这条路怎么走", "/blog/posts/golang-roadmap-00-overview/", "15"},
+                {"阶段一 · 地基与值语义", "golang-01", "01 · 环境与工具链：从 go mod 开始就走在队形里", "/blog/posts/golang-roadmap-01-toolchain/", "30"},
+                {"阶段一 · 地基与值语义", "golang-02", "02 · 类型系统与值语义：Go 真正让人栽跟头的地方", "/blog/posts/golang-roadmap-02-value-semantics/", "35"},
+                {"阶段一 · 地基与值语义", "golang-03", "03 · 接口与组合：没有 implements，面向对象换了个样子", "/blog/posts/golang-roadmap-03-interfaces-composition/", "35"},
+                {"阶段一 · 地基与值语义", "golang-04", "04 · 错误处理：error 是值，不是异常", "/blog/posts/golang-roadmap-04-errors/", "30"},
+                {"阶段二 · 并发编程", "golang-05", "05 · 并发（上）：goroutine 与 channel，先学会不泄漏", "/blog/posts/golang-roadmap-05-concurrency-goroutine/", "40"},
+                {"阶段二 · 并发编程", "golang-06", "06 · 并发（下）：sync 与 context，把“能跑”变成“靠谱”", "/blog/posts/golang-roadmap-06-concurrency-sync-context/", "40"},
+                {"阶段三 · 性能与 HTTP 服务", "golang-07", "07 · 内存与性能：先有数字，再谈优化", "/blog/posts/golang-roadmap-07-performance-pprof/", "35"},
+                {"阶段三 · 性能与 HTTP 服务", "golang-08", "08 · 标准库实战：net/http、encoding/json、log/slog、flag", "/blog/posts/golang-roadmap-08-stdlib-http-json-log/", "35"},
+                {"阶段三 · 性能与 HTTP 服务", "golang-09", "09 · 写一个 Web 服务：路由、中间件、统一错误、优雅关闭", "/blog/posts/golang-roadmap-09-web-service/", "45"},
+                {"阶段四 · 生产级后端能力", "golang-10", "10 · 数据层：database/sql 的正确姿势", "/blog/posts/golang-roadmap-10-database/", "40"},
+                {"阶段四 · 生产级后端能力", "golang-11", "11 · 测试与工程质量：table-driven、httptest、-race 与 CI", "/blog/posts/golang-roadmap-11-testing/", "35"},
+                {"阶段四 · 生产级后端能力", "golang-14", "14 · 认证、鉴权与 API 安全：密码哈希、Token 中间件、RBAC 与限流", "/blog/posts/golang-roadmap-14-auth-security/", "45"},
+                {"阶段四 · 生产级后端能力", "golang-15", "15 · 缓存、并发治理与容器部署：Redis、singleflight、errgroup 与 distroless", "/blog/posts/golang-roadmap-15-cache-concurrency-deploy/", "45"},
+                {"阶段五 · 交付、演进与独立挑战", "golang-12", "12 · 毕业项目：用标准库写一个能上线的任务 API", "/blog/posts/golang-roadmap-12-project-task-api/", "90"},
+                {"阶段五 · 交付、演进与独立挑战", "golang-13", "13 · 泛型与约束：Go 1.18+ 的类型参数", "/blog/posts/golang-roadmap-13-generics/", "35"},
+                {"阶段五 · 交付、演进与独立挑战", "golang-16", "16 · 独立项目挑战：从零设计并交付短链与访问统计服务", "/blog/posts/golang-roadmap-16-independent-project/", "120"},
+        };
+        for (int i = 0; i < goItems.length; i++) {
+            StudyRoadmapDao.createItem(goId, goItems[i][0], goItems[i][1], goItems[i][2], goItems[i][3],
+                    Integer.parseInt(goItems[i][4]), (i + 1) * 10, true);
+        }
+
+        // 2. Docker 容器化部署路线（开箱示例，可在 Admin 自由增删改）
+        long dockerId = StudyRoadmapDao.createModule(
+                "docker", "Docker 与容器化部署", "后端与运维", "🐳", "#2496ed",
+                "从镜像分层、数据卷、网络到 Compose 与生产排障，把前后端服务稳妥装进容器。",
+                "/blog/docker-roadmap/", 20, true);
+        String[][] dockerItems = {
+                {"容器地基", "docker-00", "00 · 总览：容器化学习地图", "/blog/posts/docker-roadmap-00-overview/", "15"},
+                {"容器地基", "docker-01", "01 · 第一个容器与生命周期", "/blog/posts/docker-roadmap-01-first-container/", "25"},
+                {"容器地基", "docker-02", "02 · Dockerfile 与分层缓存优化", "/blog/posts/docker-roadmap-02-dockerfile-and-layers/", "35"},
+                {"编排与上线", "docker-03", "03 · 数据持久化与容器网络", "/blog/posts/docker-roadmap-03-data-and-network/", "35"},
+                {"编排与上线", "docker-04", "04 · Docker Compose 多服务编排", "/blog/posts/docker-roadmap-04-compose/", "40"},
+                {"编排与上线", "docker-06", "06 · 生产部署、排障与安全基线", "/blog/posts/docker-roadmap-06-production-deploy/", "45"},
+        };
+        for (int i = 0; i < dockerItems.length; i++) {
+            StudyRoadmapDao.createItem(dockerId, dockerItems[i][0], dockerItems[i][1], dockerItems[i][2], dockerItems[i][3],
+                    Integer.parseInt(dockerItems[i][4]), (i + 1) * 10, true);
+        }
     }
 }

@@ -92,7 +92,8 @@ public final class MenuTree {
             // 两者不合并的原因：一个要能在线改、一个要能 diff/review；混在一起会互相打架。
             // ⚠️ 三条新 path 同样必须登记 PageRoutes，漏了普通角色看不到。
             group("g_learn", "编程学习", "🎓", List.of(
-                    menu("learn-tracks", "学习路线", "🎓", "/learning", true),
+                    menu("study-modules", "学习路线配置", "🗺️", "/study-modules", true),
+                    menu("learn-tracks", "编程语言课程", "🎓", "/learning", true),
                     menu("learn-java", "Java 路线", "☕", "/study/java", true),
                     menu("learn-go", "Go 路线", "🐹", "/study/go", true),
                     menu("learn-react", "React 路线", "⚛️", "/study/react", true),

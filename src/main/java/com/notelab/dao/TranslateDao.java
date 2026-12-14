@@ -179,6 +179,11 @@ public final class TranslateDao {
 
     // ================= en_tr_submissions =================
 
+    public static List<Map<String, Object>> listMistakes(long cUserId) {
+        return RowUtil.norms(DaoSupport.enTrSubmission().selectMistakes(cUserId),
+                new String[]{"id", "tier", "sort_order", "zh_text", "chapter_title"});
+    }
+
     /** upsert：同 (c_user_id, sentence_id, submit_date) 覆盖旧判分结果（去重覆盖核心） */
     public static int upsertSubmission(long cUserId, long sentenceId, long groupId, LocalDate submitDate,
                                         String enText, Integer accurate, Integer score, String corrected,

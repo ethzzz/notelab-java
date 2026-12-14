@@ -13,6 +13,21 @@ import java.util.Map;
 /** en_tr_submissions 表 Mapper（C 端逐句提交 + 判分结果）。 */
 public interface EnTrSubmissionMapper extends BaseMapper<EnTrSubmission> {
 
+    /** 先确定每句最新一次提交，再筛错题，避免已订正的旧记录再次出现。 */
+    @Select("""
+            SELECT t.id, t.tier, t.sort_order, t.zh_text, g.title AS chapter_title
+            FROM en_tr_submissions a
+            JOIN en_tr_sentences t ON t.id = a.sentence_id
+            JOIN en_tr_groups g ON g.id = t.group_id AND g.status = 'used'
+            WHERE a.c_user_id = #{cUserId} AND a.accurate = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM en_tr_submissions newer
+                  WHERE newer.c_user_id = a.c_user_id AND newer.sentence_id = a.sentence_id
+                    AND newer.submit_date > a.submit_date
+              )
+            ORDER BY a.updated_at DESC, a.id DESC""")
+    List<Map<String, Object>> selectMistakes(@Param("cUserId") long cUserId);
+
     /**
      * 去重覆盖核心：靠 uk_user_sentence_date (c_user_id, sentence_id, submit_date) 唯一键，
      * 同一 (用户 + 日期 + 句子) 重复提交时覆盖旧判分结果，不新增行。

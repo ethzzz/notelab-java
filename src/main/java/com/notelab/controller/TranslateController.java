@@ -29,6 +29,13 @@ public class TranslateController {
         public String en_text;
     }
 
+    @GetMapping("/mistakes")
+    public ResponseEntity<Map<String, Object>> mistakes(HttpServletRequest request) {
+        Map<String, Object> user = CAuthUtil.user(request);
+        if (user == null) return CAuthUtil.unauth();
+        return ResponseEntity.ok(TranslateService.mistakePractice(CAuthUtil.userId(user)));
+    }
+
     @GetMapping("/chapters")
     public ResponseEntity<Map<String, Object>> chapters(HttpServletRequest request) {
         Map<String, Object> user = CAuthUtil.user(request);

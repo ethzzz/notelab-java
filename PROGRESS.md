@@ -1196,3 +1196,8 @@ key#1 401 \Invalid API-key\、key#2 403 \AccessDenied.Unpurchased\（密钥有�
 - Admin 按场景维护章节，按简单、普通、困难录入或通过 `notelab-translate` 生成题目，并即时发布或下架。
 - C 端从 `/api/translate/chapters` 读取全部已发布章节，按难度与题目排序逐题练习。旧的已激活题组可直接使用，已有译文按账号和题目回填最近一次提交。
 - 本地 MySQL 8 与 Java HTTP 联调通过。覆盖历史章节、跨日回填、两账号进度隔离、重复提交、手动与 AI 出题、发布和下架。生成测试使用模拟模型网关。
+
+## 2026-12-14 英语学习中心错题重练
+
+新增 GET /api/translate/mistakes，按 C 端会话查询已发布章节中最近一次判错的句子。沿用原有提交接口订正。
+本地 mvn -o -q package 通过，隔离 MySQL 8 配合模拟模型网关验证匿名 curl 401、双账号隔离、跨天最新判分、下架过滤、订正移除及原章节链路通过。

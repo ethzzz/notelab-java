@@ -306,6 +306,10 @@ public final class TranslateService {
         return body;
     }
 
+    public static Map<String, Object> mistakePractice(long cUserId) {
+        return Map.of("sentences", TranslateDao.listMistakes(cUserId), "tiers", tiers());
+    }
+
     public static List<Map<String, Object>> publishedChapters(long cUserId) {
         return TranslateDao.listPublishedChapters(cUserId);
     }
