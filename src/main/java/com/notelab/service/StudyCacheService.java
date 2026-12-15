@@ -29,6 +29,7 @@ public class StudyCacheService {
 
     private static final String KEY_CATALOG = "notelab:study:catalog";
     private static final String KEY_PROGRESS_PREFIX = "notelab:study:progress:u:";
+    private static final String KEY_LANG_PROGRESS_PREFIX = "notelab:study:lang:u:";
     private static final Duration TTL_CATALOG = Duration.ofMinutes(30);
     private static final Duration TTL_PROGRESS = Duration.ofHours(2);
 
@@ -91,6 +92,34 @@ public class StudyCacheService {
             redis.delete(KEY_PROGRESS_PREFIX + cUserId);
         } catch (Exception e) {
             log.warn("study cache evictUserProgress(uid={}) skipped: {}", cUserId, e.getMessage());
+        }
+    }
+
+    public Map<String, Object> getLangProgress(long cUserId) {
+        try {
+            String raw = redis.opsForValue().get(KEY_LANG_PROGRESS_PREFIX + cUserId);
+            if (raw == null || raw.isEmpty()) return null;
+            return JsonUtil.MAPPER.readValue(raw, new TypeReference<>() {});
+        } catch (Exception e) {
+            log.warn("study cache getLangProgress(uid={}) fallback to mysql: {}", cUserId, e.getMessage());
+            return null;
+        }
+    }
+
+    public void putLangProgress(long cUserId, Map<String, Object> doc) {
+        try {
+            String raw = JsonUtil.MAPPER.writeValueAsString(doc);
+            redis.opsForValue().set(KEY_LANG_PROGRESS_PREFIX + cUserId, raw, TTL_PROGRESS);
+        } catch (Exception e) {
+            log.warn("study cache putLangProgress(uid={}) skipped: {}", cUserId, e.getMessage());
+        }
+    }
+
+    public void evictLangProgress(long cUserId) {
+        try {
+            redis.delete(KEY_LANG_PROGRESS_PREFIX + cUserId);
+        } catch (Exception e) {
+            log.warn("study cache evictLangProgress(uid={}) skipped: {}", cUserId, e.getMessage());
         }
     }
 

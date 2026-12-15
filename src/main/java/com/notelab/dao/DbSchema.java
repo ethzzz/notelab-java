@@ -982,6 +982,12 @@ final class DbSchema {
                 UNIQUE KEY uk_user_item (c_user_id, item_id),
                 KEY idx_user_module (c_user_id, module_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""");
+        Db.exec("""
+            CREATE TABLE IF NOT EXISTS c_lang_progress (
+                c_user_id     BIGINT     PRIMARY KEY,
+                progress_json MEDIUMTEXT NOT NULL,
+                updated_at    DATETIME   DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""");
         seedStudyRoadmapsIfEmpty();
     }
 

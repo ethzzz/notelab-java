@@ -1,5 +1,6 @@
 package com.notelab.controller;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.notelab.common.JsonUtil;
 import com.notelab.dao.StudyRoadmapDao;
 import com.notelab.service.StudyCacheService;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -211,6 +213,230 @@ public class CStudyController {
         Map<String, Object> out = new LinkedHashMap<>(fresh);
         out.put("ok", true);
         return ResponseEntity.ok(out);
+    }
+
+    // ======================== 编程语言二级目录双轨进度（v2 文档） ========================
+
+    @GetMapping("/lang-progress")
+    public ResponseEntity<Map<String, Object>> getLangProgress(HttpServletRequest request) {
+        Map<String, Object> u = CAuthUtil.user(request);
+        if (u == null) return CAuthUtil.unauth();
+        long uid = CAuthUtil.userId(u);
+
+        Map<String, Object> cached = cache.getLangProgress(uid);
+        if (cached != null) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("progress", normalizeLangDoc(cached));
+            out.put("source", "redis");
+            return ResponseEntity.ok(out);
+        }
+
+        Map<String, Object> doc = loadLangDocFromDb(uid);
+        cache.putLangProgress(uid, doc);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("progress", doc);
+        out.put("source", "mysql");
+        return ResponseEntity.ok(out);
+    }
+
+    @PutMapping("/lang-progress")
+    public ResponseEntity<Map<String, Object>> saveLangProgress(HttpServletRequest request,
+                                                                @RequestBody Map<String, Object> body) {
+        Map<String, Object> u = CAuthUtil.user(request);
+        if (u == null) return CAuthUtil.unauth();
+        long uid = CAuthUtil.userId(u);
+
+        Object rawDoc = body.containsKey("progress") ? body.get("progress") : body;
+        Map<String, Object> doc = normalizeLangDoc(rawDoc);
+        persistLangDoc(uid, doc);
+        cache.putLangProgress(uid, doc);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("progress", doc);
+        out.put("source", "redis");
+        return ResponseEntity.ok(out);
+    }
+
+    /**
+     * 游客登录后静默按并集合并编程语言进度：
+     * <ul>
+     *   <li>{@code d[lessonId]}：逐题位取并集（云端已答保留云端，云端为 null/缺位则采用本地作答）；</li>
+     *   <li>{@code last[trackCode]}：云端已有保留云端，云端缺失则采用本地最近学习课时。</li>
+     * </ul>
+     */
+    @PostMapping("/lang-progress/merge")
+    @SuppressWarnings("unchecked")
+    public ResponseEntity<Map<String, Object>> mergeLangProgress(HttpServletRequest request,
+                                                                 @RequestBody Map<String, Object> body) {
+        Map<String, Object> u = CAuthUtil.user(request);
+        if (u == null) return CAuthUtil.unauth();
+        long uid = CAuthUtil.userId(u);
+
+        Object rawIncoming = body.containsKey("progress") ? body.get("progress") : body;
+        Map<String, Object> localDoc = normalizeLangDoc(rawIncoming);
+        Map<String, Object> cloudDoc = loadLangDocFromDb(uid);
+
+        Map<String, List<Integer>> cloudD = (Map<String, List<Integer>>) cloudDoc.get("d");
+        Map<String, List<Integer>> localD = (Map<String, List<Integer>>) localDoc.get("d");
+        Map<String, String> cloudLast = (Map<String, String>) cloudDoc.get("last");
+        Map<String, String> localLast = (Map<String, String>) localDoc.get("last");
+
+        int mergedLessons = 0;
+        for (Map.Entry<String, List<Integer>> e : localD.entrySet()) {
+            String lessonId = e.getKey();
+            List<Integer> locSel = e.getValue();
+            List<Integer> cldSel = cloudD.get(lessonId);
+            if (cldSel == null || cldSel.isEmpty()) {
+                cloudD.put(lessonId, new ArrayList<>(locSel));
+                mergedLessons++;
+                continue;
+            }
+            int maxLen = Math.max(cldSel.size(), locSel.size());
+            List<Integer> combined = new ArrayList<>(maxLen);
+            boolean changed = false;
+            for (int i = 0; i < maxLen; i++) {
+                Integer cv = i < cldSel.size() ? cldSel.get(i) : null;
+                Integer lv = i < locSel.size() ? locSel.get(i) : null;
+                if (cv != null) {
+                    combined.add(cv);
+                } else if (lv != null) {
+                    combined.add(lv);
+                    changed = true;
+                } else {
+                    combined.add(null);
+                }
+            }
+            trimTrailingNulls(combined);
+            if (changed) {
+                cloudD.put(lessonId, combined);
+                mergedLessons++;
+            }
+        }
+
+        int mergedLast = 0;
+        for (Map.Entry<String, String> e : localLast.entrySet()) {
+            if (!cloudLast.containsKey(e.getKey())) {
+                cloudLast.put(e.getKey(), e.getValue());
+                mergedLast++;
+            }
+        }
+
+        if (mergedLessons > 0 || mergedLast > 0) {
+            persistLangDoc(uid, cloudDoc);
+        }
+        cache.putLangProgress(uid, cloudDoc);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("merged", mergedLessons + mergedLast);
+        out.put("progress", cloudDoc);
+        out.put("source", "redis");
+        return ResponseEntity.ok(out);
+    }
+
+    @DeleteMapping("/lang-progress")
+    public ResponseEntity<Map<String, Object>> resetLangProgress(HttpServletRequest request) {
+        Map<String, Object> u = CAuthUtil.user(request);
+        if (u == null) return CAuthUtil.unauth();
+        long uid = CAuthUtil.userId(u);
+
+        StudyRoadmapDao.deleteLangProgress(uid);
+        Map<String, Object> emptyDoc = emptyLangDoc();
+        cache.putLangProgress(uid, emptyDoc);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("progress", emptyDoc);
+        return ResponseEntity.ok(out);
+    }
+
+    private Map<String, Object> loadLangDocFromDb(long uid) {
+        String raw = StudyRoadmapDao.findLangProgressJson(uid);
+        if (raw == null || raw.isEmpty()) return emptyLangDoc();
+        try {
+            Map<String, Object> parsed = JsonUtil.MAPPER.readValue(raw, new TypeReference<>() {});
+            return normalizeLangDoc(parsed);
+        } catch (Exception e) {
+            return emptyLangDoc();
+        }
+    }
+
+    private void persistLangDoc(long uid, Map<String, Object> doc) {
+        try {
+            String json = JsonUtil.MAPPER.writeValueAsString(doc);
+            StudyRoadmapDao.upsertLangProgressJson(uid, json);
+        } catch (Exception e) {
+            throw new RuntimeException("序列化编程语言学习进度失败", e);
+        }
+    }
+
+    private static Map<String, Object> emptyLangDoc() {
+        Map<String, Object> doc = new LinkedHashMap<>();
+        doc.put("v", 2);
+        doc.put("d", new LinkedHashMap<String, List<Integer>>());
+        doc.put("last", new LinkedHashMap<String, String>());
+        return doc;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> normalizeLangDoc(Object raw) {
+        Map<String, Object> out = emptyLangDoc();
+        if (!(raw instanceof Map<?, ?> m)) return out;
+        if (toInt(m.get("v"), 0) != 2) return out;
+
+        Map<String, List<Integer>> dOut = (Map<String, List<Integer>>) out.get("d");
+        Object rawD = m.get("d");
+        if (rawD instanceof Map<?, ?> dm) {
+            int lessonCount = 0;
+            for (Map.Entry<?, ?> e : dm.entrySet()) {
+                if (++lessonCount > 600) break;
+                String lessonId = trim(e.getKey(), 80);
+                if (lessonId.isEmpty() || !(e.getValue() instanceof List<?> arr)) continue;
+                List<Integer> sel = new ArrayList<>();
+                int maxQ = Math.min(arr.size(), 50);
+                boolean hasAny = false;
+                for (int i = 0; i < maxQ; i++) {
+                    Object v = arr.get(i);
+                    if (v == null || "".equals(String.valueOf(v).trim())) {
+                        sel.add(null);
+                    } else {
+                        int opt = toInt(v, -1);
+                        if (opt >= 0 && opt <= 20) {
+                            sel.add(opt);
+                            hasAny = true;
+                        } else {
+                            sel.add(null);
+                        }
+                    }
+                }
+                trimTrailingNulls(sel);
+                if (hasAny && !sel.isEmpty()) {
+                    dOut.put(lessonId, sel);
+                }
+            }
+        }
+
+        Map<String, String> lastOut = (Map<String, String>) out.get("last");
+        Object rawLast = m.get("last");
+        if (rawLast instanceof Map<?, ?> lm) {
+            int count = 0;
+            for (Map.Entry<?, ?> e : lm.entrySet()) {
+                if (++count > 60) break;
+                String code = trim(e.getKey(), 64);
+                String lid = trim(e.getValue(), 80);
+                if (!code.isEmpty() && !lid.isEmpty()) {
+                    lastOut.put(code, lid);
+                }
+            }
+        }
+        return out;
+    }
+
+    private static void trimTrailingNulls(List<Integer> list) {
+        while (!list.isEmpty() && list.get(list.size() - 1) == null) {
+            list.remove(list.size() - 1);
+        }
     }
 
     private Map<String, Object> buildUserProgressPayload(long uid) {

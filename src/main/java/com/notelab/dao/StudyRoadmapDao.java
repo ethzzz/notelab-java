@@ -207,4 +207,25 @@ public final class StudyRoadmapDao {
         }
         return map;
     }
+
+    // ======================== C 端编程语言学习进度 ========================
+
+    public static String findLangProgressJson(long cUserId) {
+        Map<String, Object> row = Db.queryOne(
+                "SELECT progress_json FROM c_lang_progress WHERE c_user_id = ?",
+                cUserId);
+        if (row == null || row.get("progress_json") == null) return null;
+        return String.valueOf(row.get("progress_json"));
+    }
+
+    public static void upsertLangProgressJson(long cUserId, String json) {
+        Db.exec(
+                "INSERT INTO c_lang_progress (c_user_id, progress_json) VALUES (?, ?) "
+                        + "ON DUPLICATE KEY UPDATE progress_json = VALUES(progress_json)",
+                cUserId, json);
+    }
+
+    public static void deleteLangProgress(long cUserId) {
+        Db.exec("DELETE FROM c_lang_progress WHERE c_user_id = ?", cUserId);
+    }
 }
