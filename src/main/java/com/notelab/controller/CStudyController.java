@@ -63,6 +63,72 @@ public class CStudyController {
         return new ResponseEntity<>(body, headers, HttpStatus.OK);
     }
 
+    /** 按需读取单节完整正文、示例代码与随堂测验（公开只读 + Redis 单节缓存 + ETag） */
+    @GetMapping("/items/{id}")
+    public ResponseEntity<Map<String, Object>> itemDetail(
+            @PathVariable long id,
+            @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch) {
+        Map<String, Object> detail = cache.getItemDetail(id);
+        String source = "redis";
+        if (detail == null) {
+            Map<String, Object> row = StudyRoadmapDao.findItemDetailById(id);
+            if (row == null) {
+                return ResponseEntity.status(404).body(Map.of("error", "学习章节不存在"));
+            }
+            detail = formatItemDetail(row);
+            cache.putItemDetail(id, detail);
+            source = "mysql";
+        }
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("item", detail);
+        body.put("source", source);
+
+        String etag = etagOf(detail);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setETag(etag);
+        headers.setCacheControl(CacheControl.noCache());
+        if (etag.equals(ifNoneMatch)) {
+            return new ResponseEntity<>(headers, HttpStatus.NOT_MODIFIED);
+        }
+        return new ResponseEntity<>(body, headers, HttpStatus.OK);
+    }
+
+    private static Map<String, Object> formatItemDetail(Map<String, Object> row) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", ((Number) row.get("id")).longValue());
+        out.put("module_id", ((Number) row.get("module_id")).longValue());
+        out.put("module_code", row.get("module_code") == null ? "" : String.valueOf(row.get("module_code")));
+        out.put("module_title", row.get("module_title") == null ? "" : String.valueOf(row.get("module_title")));
+        out.put("module_kind", row.get("module_kind") == null ? "roadmap" : String.valueOf(row.get("module_kind")));
+        out.put("runner", row.get("runner") == null ? "none" : String.valueOf(row.get("runner")));
+        out.put("accent_color", row.get("accent_color") == null ? "#3b82f6" : String.valueOf(row.get("accent_color")));
+        out.put("stage_name", row.get("stage_name") == null ? "" : String.valueOf(row.get("stage_name")));
+        out.put("item_key", row.get("item_key") == null ? "" : String.valueOf(row.get("item_key")));
+        out.put("title", row.get("title") == null ? "" : String.valueOf(row.get("title")));
+        out.put("article_url", row.get("article_url") == null ? "" : String.valueOf(row.get("article_url")));
+        out.put("est_minutes", row.get("est_minutes") instanceof Number n ? n.intValue() : 25);
+        out.put("source_type", row.get("source_type") == null ? "admin" : String.valueOf(row.get("source_type")));
+        out.put("source_ref", row.get("source_ref") == null ? "" : String.valueOf(row.get("source_ref")));
+        out.put("content_md", row.get("content_md") == null ? "" : String.valueOf(row.get("content_md")));
+        out.put("code_sample", row.get("code_sample") == null ? "" : String.valueOf(row.get("code_sample")));
+        out.put("code_lang", row.get("code_lang") == null ? "" : String.valueOf(row.get("code_lang")));
+
+        List<Map<String, Object>> quizList = List.of();
+        Object rawQuiz = row.get("quiz_json");
+        if (rawQuiz != null) {
+            String qs = String.valueOf(rawQuiz).trim();
+            if (qs.startsWith("[")) {
+                try {
+                    quizList = JsonUtil.MAPPER.readValue(qs, new TypeReference<>() {});
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        out.put("quiz", quizList);
+        return out;
+    }
+
     @GetMapping("/progress")
     public ResponseEntity<Map<String, Object>> getProgress(HttpServletRequest request) {
         Map<String, Object> u = CAuthUtil.user(request);

@@ -28,6 +28,7 @@ public class StudyCacheService {
     private static final Logger log = LoggerFactory.getLogger(StudyCacheService.class);
 
     private static final String KEY_CATALOG = "notelab:study:catalog";
+    private static final String KEY_ITEM_PREFIX = "notelab:study:item:";
     private static final String KEY_PROGRESS_PREFIX = "notelab:study:progress:u:";
     private static final String KEY_LANG_PROGRESS_PREFIX = "notelab:study:lang:u:";
     private static final Duration TTL_CATALOG = Duration.ofMinutes(30);
@@ -64,6 +65,34 @@ public class StudyCacheService {
             redis.delete(KEY_CATALOG);
         } catch (Exception e) {
             log.warn("study cache evictCatalog skipped: {}", e.getMessage());
+        }
+    }
+
+    public Map<String, Object> getItemDetail(long itemId) {
+        try {
+            String raw = redis.opsForValue().get(KEY_ITEM_PREFIX + itemId);
+            if (raw == null || raw.isEmpty()) return null;
+            return JsonUtil.MAPPER.readValue(raw, new TypeReference<>() {});
+        } catch (Exception e) {
+            log.warn("study cache getItemDetail(id={}) fallback to mysql: {}", itemId, e.getMessage());
+            return null;
+        }
+    }
+
+    public void putItemDetail(long itemId, Map<String, Object> item) {
+        try {
+            String raw = JsonUtil.MAPPER.writeValueAsString(item);
+            redis.opsForValue().set(KEY_ITEM_PREFIX + itemId, raw, TTL_CATALOG);
+        } catch (Exception e) {
+            log.warn("study cache putItemDetail(id={}) skipped: {}", itemId, e.getMessage());
+        }
+    }
+
+    public void evictItemDetail(long itemId) {
+        try {
+            redis.delete(KEY_ITEM_PREFIX + itemId);
+        } catch (Exception e) {
+            log.warn("study cache evictItemDetail(id={}) skipped: {}", itemId, e.getMessage());
         }
     }
 

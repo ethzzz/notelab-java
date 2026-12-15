@@ -6,13 +6,14 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 学习路线配置与 C 端用户进度持久层（MySQL）。
+ * 学习路线配置、统一正文内容与 C 端用户进度持久层（MySQL）。
  *
- * <p>三张表：
+ * <p>四张表：
  * <ul>
- *   <li>{@code study_modules}：B 端配置的学习模块（如 Go、Java、React、Docker 等）；</li>
- *   <li>{@code study_items}：模块内的阶段与章节（带博客原文链接、预计分钟数）；</li>
- *   <li>{@code c_study_progress}：C 端登录用户的逐章学习状态（0 未开始 / 1 学习中 / 2 已完成）与笔记。</li>
+ *   <li>{@code study_modules}：学习模块（支持 {@code module_kind='roadmap'|'language'}）；</li>
+ *   <li>{@code study_items}：模块内的阶段与章节（目录轻查询不含大正文，单节详情按需读取）；</li>
+ *   <li>{@code c_study_progress}：C 端登录用户的逐章学习状态（0/1/2）与笔记；</li>
+ *   <li>{@code c_lang_progress}：C 端编程语言随堂测验与最近课时进度（v2 文档）。</li>
  * </ul>
  */
 public final class StudyRoadmapDao {
@@ -23,23 +24,23 @@ public final class StudyRoadmapDao {
 
     public static List<Map<String, Object>> listModules(boolean onlyEnabled) {
         String sql = onlyEnabled
-                ? "SELECT id, code, title, group_name, icon, accent_color, description, overview_url, sort_order, enabled, created_at, updated_at "
+                ? "SELECT id, code, title, group_name, module_kind, runner, icon, accent_color, description, overview_url, sort_order, enabled, created_at, updated_at "
                   + "FROM study_modules WHERE enabled = 1 ORDER BY sort_order ASC, id ASC"
-                : "SELECT id, code, title, group_name, icon, accent_color, description, overview_url, sort_order, enabled, created_at, updated_at "
+                : "SELECT id, code, title, group_name, module_kind, runner, icon, accent_color, description, overview_url, sort_order, enabled, created_at, updated_at "
                   + "FROM study_modules ORDER BY sort_order ASC, id ASC";
         return Db.queryAll(sql);
     }
 
     public static Map<String, Object> findModuleById(long id) {
         return Db.queryOne(
-                "SELECT id, code, title, group_name, icon, accent_color, description, overview_url, sort_order, enabled, created_at, updated_at "
+                "SELECT id, code, title, group_name, module_kind, runner, icon, accent_color, description, overview_url, sort_order, enabled, created_at, updated_at "
                         + "FROM study_modules WHERE id = ?",
                 id);
     }
 
     public static Map<String, Object> findModuleByCode(String code) {
         return Db.queryOne(
-                "SELECT id, code, title, group_name, icon, accent_color, description, overview_url, sort_order, enabled, created_at, updated_at "
+                "SELECT id, code, title, group_name, module_kind, runner, icon, accent_color, description, overview_url, sort_order, enabled, created_at, updated_at "
                         + "FROM study_modules WHERE code = ?",
                 code);
     }
@@ -47,19 +48,25 @@ public final class StudyRoadmapDao {
     public static long createModule(String code, String title, String groupName, String icon,
                                     String accentColor, String description, String overviewUrl,
                                     int sortOrder, boolean enabled) {
-        return Db.execInsert(
-                "INSERT INTO study_modules (code, title, group_name, icon, accent_color, description, overview_url, sort_order, enabled) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                code, title, groupName, icon, accentColor, description, overviewUrl, sortOrder, enabled ? 1 : 0);
+        return createModule(code, title, groupName, "roadmap", "none", icon, accentColor, description, overviewUrl, sortOrder, enabled);
     }
 
-    public static int updateModule(long id, String code, String title, String groupName, String icon,
-                                   String accentColor, String description, String overviewUrl,
+    public static long createModule(String code, String title, String groupName, String moduleKind, String runner,
+                                    String icon, String accentColor, String description, String overviewUrl,
+                                    int sortOrder, boolean enabled) {
+        return Db.execInsert(
+                "INSERT INTO study_modules (code, title, group_name, module_kind, runner, icon, accent_color, description, overview_url, sort_order, enabled) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                code, title, groupName, moduleKind, runner, icon, accentColor, description, overviewUrl, sortOrder, enabled ? 1 : 0);
+    }
+
+    public static int updateModule(long id, String code, String title, String groupName, String moduleKind, String runner,
+                                   String icon, String accentColor, String description, String overviewUrl,
                                    int sortOrder, boolean enabled) {
         return Db.execCount(
-                "UPDATE study_modules SET code=?, title=?, group_name=?, icon=?, accent_color=?, description=?, overview_url=?, sort_order=?, enabled=? "
+                "UPDATE study_modules SET code=?, title=?, group_name=?, module_kind=?, runner=?, icon=?, accent_color=?, description=?, overview_url=?, sort_order=?, enabled=? "
                         + "WHERE id=?",
-                code, title, groupName, icon, accentColor, description, overviewUrl, sortOrder, enabled ? 1 : 0, id);
+                code, title, groupName, moduleKind, runner, icon, accentColor, description, overviewUrl, sortOrder, enabled ? 1 : 0, id);
     }
 
     public static int deleteModule(long id) {
@@ -68,37 +75,48 @@ public final class StudyRoadmapDao {
         return Db.execCount("DELETE FROM study_modules WHERE id = ?", id);
     }
 
-    // ======================== 章节 CRUD ========================
+    // ======================== 章节 CRUD（目录轻查询 + 单节全量查询） ========================
+
+    private static final String ITEM_SUMMARY_COLS =
+            "id, module_id, stage_name, item_key, title, article_url, est_minutes, sort_order, enabled, "
+                    + "source_type, source_ref, code_lang, "
+                    + "(CASE WHEN content_md IS NOT NULL AND CHAR_LENGTH(content_md) > 0 THEN 1 ELSE 0 END) AS has_content, "
+                    + "(CASE WHEN code_sample IS NOT NULL AND CHAR_LENGTH(code_sample) > 0 THEN 1 ELSE 0 END) AS has_code, "
+                    + "(CASE WHEN quiz_json IS NOT NULL AND CHAR_LENGTH(quiz_json) > 2 THEN 1 ELSE 0 END) AS has_quiz, "
+                    + "created_at, updated_at";
 
     public static List<Map<String, Object>> listItemsByModule(long moduleId, boolean onlyEnabled) {
         String sql = onlyEnabled
-                ? "SELECT id, module_id, stage_name, item_key, title, article_url, est_minutes, sort_order, enabled, created_at, updated_at "
-                  + "FROM study_items WHERE module_id = ? AND enabled = 1 ORDER BY sort_order ASC, id ASC"
-                : "SELECT id, module_id, stage_name, item_key, title, article_url, est_minutes, sort_order, enabled, created_at, updated_at "
-                  + "FROM study_items WHERE module_id = ? ORDER BY sort_order ASC, id ASC";
+                ? "SELECT " + ITEM_SUMMARY_COLS + " FROM study_items WHERE module_id = ? AND enabled = 1 ORDER BY sort_order ASC, id ASC"
+                : "SELECT " + ITEM_SUMMARY_COLS + " FROM study_items WHERE module_id = ? ORDER BY sort_order ASC, id ASC";
         return Db.queryAll(sql, moduleId);
     }
 
     public static List<Map<String, Object>> listAllItems(boolean onlyEnabled) {
         String sql = onlyEnabled
-                ? "SELECT id, module_id, stage_name, item_key, title, article_url, est_minutes, sort_order, enabled, created_at, updated_at "
-                  + "FROM study_items WHERE enabled = 1 ORDER BY module_id ASC, sort_order ASC, id ASC"
-                : "SELECT id, module_id, stage_name, item_key, title, article_url, est_minutes, sort_order, enabled, created_at, updated_at "
-                  + "FROM study_items ORDER BY module_id ASC, sort_order ASC, id ASC";
+                ? "SELECT " + ITEM_SUMMARY_COLS + " FROM study_items WHERE enabled = 1 ORDER BY module_id ASC, sort_order ASC, id ASC"
+                : "SELECT " + ITEM_SUMMARY_COLS + " FROM study_items ORDER BY module_id ASC, sort_order ASC, id ASC";
         return Db.queryAll(sql);
     }
 
     public static Map<String, Object> findItemById(long id) {
+        return Db.queryOne("SELECT " + ITEM_SUMMARY_COLS + " FROM study_items WHERE id = ?", id);
+    }
+
+    /** 单节完整详情（含正文 Markdown、示例代码、随堂测试 JSON + 所属模块元信息） */
+    public static Map<String, Object> findItemDetailById(long id) {
         return Db.queryOne(
-                "SELECT id, module_id, stage_name, item_key, title, article_url, est_minutes, sort_order, enabled "
-                        + "FROM study_items WHERE id = ?",
+                "SELECT i.id, i.module_id, i.stage_name, i.item_key, i.title, i.article_url, i.est_minutes, "
+                        + "i.sort_order, i.enabled, i.source_type, i.source_ref, i.content_md, i.code_sample, "
+                        + "i.code_lang, i.quiz_json, i.updated_at, "
+                        + "m.code AS module_code, m.title AS module_title, m.module_kind, m.runner, m.accent_color "
+                        + "FROM study_items i JOIN study_modules m ON m.id = i.module_id WHERE i.id = ?",
                 id);
     }
 
     public static Map<String, Object> findItemByModuleAndKey(long moduleId, String itemKey) {
         return Db.queryOne(
-                "SELECT id, module_id, stage_name, item_key, title, article_url, est_minutes, sort_order, enabled "
-                        + "FROM study_items WHERE module_id = ? AND item_key = ?",
+                "SELECT " + ITEM_SUMMARY_COLS + " FROM study_items WHERE module_id = ? AND item_key = ?",
                 moduleId, itemKey);
     }
 
@@ -118,12 +136,26 @@ public final class StudyRoadmapDao {
                 stageName, itemKey, title, articleUrl, estMinutes, sortOrder, enabled ? 1 : 0, id);
     }
 
+    public static void updateItemContent(long id, String sourceType, String sourceRef,
+                                         String contentMd, String codeSample, String codeLang, String quizJson) {
+        Db.exec(
+                "UPDATE study_items SET source_type=?, source_ref=?, content_md=?, code_sample=?, code_lang=?, quiz_json=? WHERE id=?",
+                sourceType, sourceRef, contentMd, codeSample, codeLang, quizJson, id);
+    }
+
+    /** 仅更新博客同步正文（保留 Admin 补充的随堂题与示例代码） */
+    public static void updateItemBlogMarkdown(long id, String sourceRef, String contentMd) {
+        Db.exec(
+                "UPDATE study_items SET source_type='blog', source_ref=?, content_md=? WHERE id=?",
+                sourceRef, contentMd, id);
+    }
+
     public static int deleteItem(long id) {
         Db.exec("DELETE FROM c_study_progress WHERE item_id = ?", id);
         return Db.execCount("DELETE FROM study_items WHERE id = ?", id);
     }
 
-    /** 组装完整的「模块 → 章节列表」树，供公开目录与后台列表复用。 */
+    /** 组装轻量的「模块 → 章节摘要列表」树（不含正文大字段，供目录与侧栏极速渲染）。 */
     public static List<Map<String, Object>> loadCatalogTree(boolean onlyEnabled) {
         List<Map<String, Object>> modules = listModules(onlyEnabled);
         List<Map<String, Object>> allItems = listAllItems(onlyEnabled);
@@ -142,11 +174,15 @@ public final class StudyRoadmapDao {
             copy.put("items", items);
             copy.put("item_count", items.size());
             int totalMin = 0;
+            int contentCount = 0;
             for (Map<String, Object> it : items) {
                 Object m = it.get("est_minutes");
                 if (m instanceof Number n) totalMin += n.intValue();
+                Object hc = it.get("has_content");
+                if (hc instanceof Number n && n.intValue() > 0) contentCount++;
             }
             copy.put("total_minutes", totalMin);
+            copy.put("content_count", contentCount);
             result.add(copy);
         }
         return result;
@@ -184,7 +220,6 @@ public final class StudyRoadmapDao {
                 cUserId, moduleId);
     }
 
-    /** 按 item_key 批量解析 (module_code, item_key) -> (item_id, module_id) 映射，供游客本地进度合并使用 */
     public static Map<Long, Map<String, Object>> itemIndexById() {
         List<Map<String, Object>> rows = Db.queryAll(
                 "SELECT i.id, i.module_id, i.item_key, m.code AS module_code "

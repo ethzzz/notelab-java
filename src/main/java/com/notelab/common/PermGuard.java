@@ -121,6 +121,7 @@ public final class PermGuard {
             "/api/c/loot/content",      // 摸金已发布内容快照
             "/api/c/game/access",       // 哪些游戏需要登录：游戏页据此决定挂不挂登录墙
             "/api/c/study/catalog",     // C 端学习路线公开目录（匿名/登录均只读）
+            "/api/c/study/items",       // C 端学习单节正文公开只读（按需加载 + Redis 缓存）
             "/api/c/rtc"                // C 端 WebRTC P2P 快传信令（免登录可用；自带房间上限 + IP 节流 + 32KB 载荷校验）
     );
 

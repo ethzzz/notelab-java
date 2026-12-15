@@ -2,6 +2,7 @@ package com.notelab.controller;
 
 import com.notelab.dao.StudyRoadmapDao;
 import com.notelab.service.StudyCacheService;
+import com.notelab.service.StudyContentSyncService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -14,16 +15,18 @@ import java.util.Map;
 /**
  * B 端学习路线模块与章节配置管理接口（/api/study-admin/**）。
  *
- * <p>写操作完成后自动失效 Redis 目录缓存（{@code notelab:study:catalog}），保证 C 端立即看到最新配置。
+ * <p>写操作完成后自动失效 Redis 目录与单节缓存，保证 C 端立即看到最新配置与正文。
  */
 @RestController
 @RequestMapping("/api/study-admin")
 public class StudyAdminController {
 
     private final StudyCacheService cache;
+    private final StudyContentSyncService syncService;
 
-    public StudyAdminController(StudyCacheService cache) {
+    public StudyAdminController(StudyCacheService cache, StudyContentSyncService syncService) {
         this.cache = cache;
+        this.syncService = syncService;
     }
 
     @GetMapping("/modules")
@@ -53,6 +56,8 @@ public class StudyAdminController {
                 code,
                 title,
                 nonEmpty(trim(body.get("group_name"), 60), "后端与运维"),
+                validKind(trim(body.get("module_kind"), 20)),
+                nonEmpty(trim(body.get("runner"), 32), "none"),
                 nonEmpty(trim(body.get("icon"), 24), "🧭"),
                 nonEmpty(trim(body.get("accent_color"), 24), "#3b82f6"),
                 trim(body.get("description"), 500),
@@ -83,11 +88,16 @@ public class StudyAdminController {
             return bad("模块标识已被占用：" + code);
         }
 
+        String defaultKind = existing.get("module_kind") == null ? "roadmap" : String.valueOf(existing.get("module_kind"));
+        String defaultRunner = existing.get("runner") == null ? "none" : String.valueOf(existing.get("runner"));
+
         StudyRoadmapDao.updateModule(
                 id,
                 code,
                 title,
                 nonEmpty(trim(body.get("group_name"), 60), "后端与运维"),
+                body.containsKey("module_kind") ? validKind(trim(body.get("module_kind"), 20)) : defaultKind,
+                body.containsKey("runner") ? nonEmpty(trim(body.get("runner"), 32), "none") : defaultRunner,
                 nonEmpty(trim(body.get("icon"), 24), "🧭"),
                 nonEmpty(trim(body.get("accent_color"), 24), "#3b82f6"),
                 trim(body.get("description"), 500),
@@ -107,6 +117,15 @@ public class StudyAdminController {
         }
         cache.evictCatalog();
         return ResponseEntity.ok(Map.of("ok", true));
+    }
+
+    @GetMapping("/items/{id}")
+    public ResponseEntity<Map<String, Object>> getItemDetail(HttpServletRequest request,
+                                                             @PathVariable long id) {
+        if (AuthUtil.user(request) == null) return AuthUtil.unauth();
+        Map<String, Object> detail = StudyRoadmapDao.findItemDetailById(id);
+        if (detail == null) return ResponseEntity.status(404).body(Map.of("error", "章节不存在"));
+        return ResponseEntity.ok(Map.of("item", detail));
     }
 
     @PostMapping("/modules/{moduleId}/items")
@@ -137,6 +156,17 @@ public class StudyAdminController {
                 Math.max(1, Math.min(600, toInt(body.get("est_minutes"), 25))),
                 toInt(body.get("sort_order"), 0),
                 toBool(body.get("enabled"), true));
+
+        if (body.containsKey("content_md") || body.containsKey("code_sample") || body.containsKey("quiz_json")) {
+            StudyRoadmapDao.updateItemContent(
+                    id,
+                    nonEmpty(trim(body.get("source_type"), 20), "admin"),
+                    trim(body.get("source_ref"), 200),
+                    rawStr(body.get("content_md")),
+                    rawStr(body.get("code_sample")),
+                    trim(body.get("code_lang"), 32),
+                    nonEmpty(rawStr(body.get("quiz_json")), "[]"));
+        }
         cache.evictCatalog();
         return ResponseEntity.ok(Map.of("ok", true, "id", id, "item", StudyRoadmapDao.findItemById(id)));
     }
@@ -146,7 +176,7 @@ public class StudyAdminController {
                                                           @PathVariable long id,
                                                           @RequestBody Map<String, Object> body) {
         if (AuthUtil.user(request) == null) return AuthUtil.unauth();
-        Map<String, Object> existing = StudyRoadmapDao.findItemById(id);
+        Map<String, Object> existing = StudyRoadmapDao.findItemDetailById(id);
         if (existing == null) return ResponseEntity.status(404).body(Map.of("error", "章节不存在"));
         long moduleId = ((Number) existing.get("module_id")).longValue();
 
@@ -168,6 +198,31 @@ public class StudyAdminController {
                 Math.max(1, Math.min(600, toInt(body.get("est_minutes"), 25))),
                 toInt(body.get("sort_order"), 0),
                 toBool(body.get("enabled"), true));
+
+        if (body.containsKey("content_md") || body.containsKey("code_sample")
+                || body.containsKey("code_lang") || body.containsKey("quiz_json")) {
+            String srcType = body.containsKey("source_type")
+                    ? nonEmpty(trim(body.get("source_type"), 20), "admin")
+                    : nonEmpty(rawStr(existing.get("source_type")), "admin");
+            String srcRef = body.containsKey("source_ref")
+                    ? trim(body.get("source_ref"), 200)
+                    : rawStr(existing.get("source_ref"));
+            String contentMd = body.containsKey("content_md")
+                    ? rawStr(body.get("content_md"))
+                    : rawStr(existing.get("content_md"));
+            String codeSample = body.containsKey("code_sample")
+                    ? rawStr(body.get("code_sample"))
+                    : rawStr(existing.get("code_sample"));
+            String codeLang = body.containsKey("code_lang")
+                    ? trim(body.get("code_lang"), 32)
+                    : rawStr(existing.get("code_lang"));
+            String quizJson = body.containsKey("quiz_json")
+                    ? nonEmpty(rawStr(body.get("quiz_json")), "[]")
+                    : nonEmpty(rawStr(existing.get("quiz_json")), "[]");
+            StudyRoadmapDao.updateItemContent(id, srcType, srcRef, contentMd, codeSample, codeLang, quizJson);
+        }
+
+        cache.evictItemDetail(id);
         cache.evictCatalog();
         return ResponseEntity.ok(Map.of("ok", true, "item", StudyRoadmapDao.findItemById(id)));
     }
@@ -179,8 +234,36 @@ public class StudyAdminController {
         if (StudyRoadmapDao.deleteItem(id) == 0) {
             return ResponseEntity.status(404).body(Map.of("error", "章节不存在"));
         }
+        cache.evictItemDetail(id);
         cache.evictCatalog();
         return ResponseEntity.ok(Map.of("ok", true));
+    }
+
+    /** 一键从服务器博客仓库同步 MDX 正文到 study_items.content_md（可按 module_id 限定单模块） */
+    @PostMapping("/sync-blog")
+    public ResponseEntity<Map<String, Object>> syncBlogContent(HttpServletRequest request,
+                                                               @RequestBody(required = false) Map<String, Object> body) {
+        if (AuthUtil.user(request) == null) return AuthUtil.unauth();
+        Long moduleId = null;
+        if (body != null && body.get("module_id") instanceof Number n && n.longValue() > 0) {
+            moduleId = n.longValue();
+        }
+        try {
+            return ResponseEntity.ok(syncService.syncFromBlog(moduleId));
+        } catch (IllegalStateException e) {
+            return bad(e.getMessage());
+        }
+    }
+
+    /** 一键将 notelab-b/src/content/learning/*.json 全部编程语言课程迁入统一内容表 */
+    @PostMapping("/migrate-languages")
+    public ResponseEntity<Map<String, Object>> migrateLegacyLanguages(HttpServletRequest request) {
+        if (AuthUtil.user(request) == null) return AuthUtil.unauth();
+        try {
+            return ResponseEntity.ok(syncService.migrateLegacyLanguages());
+        } catch (IllegalStateException e) {
+            return bad(e.getMessage());
+        }
     }
 
     /**
@@ -216,6 +299,8 @@ public class StudyAdminController {
                 return bad("第 " + (mi + 1) + " 个模块缺少合法 code 或 title");
             }
             String groupName = nonEmpty(trim(m.get("group_name"), 60), "后端与运维");
+            String moduleKind = validKind(trim(m.get("module_kind"), 20));
+            String runner = nonEmpty(trim(m.get("runner"), 32), "none");
             String icon = nonEmpty(trim(m.get("icon"), 24), "🧭");
             String accentColor = nonEmpty(trim(m.get("accent_color"), 24), "#3b82f6");
             String description = trim(m.get("description"), 500);
@@ -226,10 +311,10 @@ public class StudyAdminController {
             Map<String, Object> existingMod = StudyRoadmapDao.findModuleByCode(code);
             long moduleId;
             if (existingMod == null) {
-                moduleId = StudyRoadmapDao.createModule(code, title, groupName, icon, accentColor, description, overviewUrl, sortOrder, enabled);
+                moduleId = StudyRoadmapDao.createModule(code, title, groupName, moduleKind, runner, icon, accentColor, description, overviewUrl, sortOrder, enabled);
             } else {
                 moduleId = ((Number) existingMod.get("id")).longValue();
-                StudyRoadmapDao.updateModule(moduleId, code, title, groupName, icon, accentColor, description, overviewUrl, sortOrder, enabled);
+                StudyRoadmapDao.updateModule(moduleId, code, title, groupName, moduleKind, runner, icon, accentColor, description, overviewUrl, sortOrder, enabled);
             }
             importedModules++;
 
@@ -274,6 +359,14 @@ public class StudyAdminController {
         if (o == null) return "";
         String s = String.valueOf(o).trim();
         return s.length() > max ? s.substring(0, max) : s;
+    }
+
+    private static String rawStr(Object o) {
+        return o == null ? "" : String.valueOf(o);
+    }
+
+    private static String validKind(String k) {
+        return "language".equalsIgnoreCase(k) ? "language" : "roadmap";
     }
 
     private static String nonEmpty(String v, String def) {

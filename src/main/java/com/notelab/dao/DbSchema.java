@@ -988,6 +988,31 @@ final class DbSchema {
                 progress_json MEDIUMTEXT NOT NULL,
                 updated_at    DATETIME   DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""");
+        // 统一内容模型补列（支持系统路线 + 编程语言统一管理，按节存正文/示例/随堂题）
+        if (!hasColumn("study_modules", "module_kind")) {
+            Db.exec("ALTER TABLE study_modules ADD COLUMN module_kind VARCHAR(20) NOT NULL DEFAULT 'roadmap'");
+        }
+        if (!hasColumn("study_modules", "runner")) {
+            Db.exec("ALTER TABLE study_modules ADD COLUMN runner VARCHAR(32) NOT NULL DEFAULT 'none'");
+        }
+        if (!hasColumn("study_items", "source_type")) {
+            Db.exec("ALTER TABLE study_items ADD COLUMN source_type VARCHAR(20) NOT NULL DEFAULT 'admin'");
+        }
+        if (!hasColumn("study_items", "source_ref")) {
+            Db.exec("ALTER TABLE study_items ADD COLUMN source_ref VARCHAR(200) NOT NULL DEFAULT ''");
+        }
+        if (!hasColumn("study_items", "content_md")) {
+            Db.exec("ALTER TABLE study_items ADD COLUMN content_md MEDIUMTEXT NULL");
+        }
+        if (!hasColumn("study_items", "code_sample")) {
+            Db.exec("ALTER TABLE study_items ADD COLUMN code_sample MEDIUMTEXT NULL");
+        }
+        if (!hasColumn("study_items", "code_lang")) {
+            Db.exec("ALTER TABLE study_items ADD COLUMN code_lang VARCHAR(32) NOT NULL DEFAULT ''");
+        }
+        if (!hasColumn("study_items", "quiz_json")) {
+            Db.exec("ALTER TABLE study_items ADD COLUMN quiz_json MEDIUMTEXT NULL");
+        }
         seedStudyRoadmapsIfEmpty();
     }
 
