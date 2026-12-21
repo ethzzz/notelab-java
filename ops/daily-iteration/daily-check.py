@@ -20,8 +20,8 @@ LOGSTATE = os.path.join(OPS, ".logstate.json")   # 错误日志基线（用于�
 # 服务定义：name, 端口, 探活路径, 可接受状态码集合
 SERVICES = [
     ("notelab-java", 8001, "/api/menu",    {"200", "401", "403"}),
-    ("notelab-c",    3010, "/games/",      {"200", "308", "301"}),
-    ("notelab-play", 3011, "/play/spire",  {"200", "308", "301"}),
+    ("notelab-c",    3010, "/",            {"200", "308", "301"}),
+    ("notelab-play", 3011, "/games",       {"200", "308", "301"}),
     ("notelab-b",    3020, "/admin/",      {"200", "308", "301"}),
     ("ai-lab",       8002, "/api/health",  {"200"}),
     # 2026-10-28 起博客朗读与 B 端英语学习的唯一出口（替掉了 1GB 常驻的 Kokoro 容器）

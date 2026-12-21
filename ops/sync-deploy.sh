@@ -296,7 +296,7 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
     notelab-play)
       npm_install_if_needed "$changed"
       archguard_gate "$changed"
-      run_next_release notelab-play "http://127.0.0.1:3011/play/spire" ;;
+      run_next_release notelab-play "http://127.0.0.1:3011/games" ;;
     notelab-b)
       npm_install_if_needed "$changed"
       run_next_release notelab-b "http://127.0.0.1:3020/admin/analytics"

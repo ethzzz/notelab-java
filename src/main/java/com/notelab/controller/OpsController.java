@@ -56,7 +56,7 @@ public class OpsController {
             new Svc("notelab-java", "后端 API", 8001, R + "/notelab-java", "/api/menu"),
             new Svc("notelab-b", "B 端后台", 3020, R + "/notelab-b", "/admin/login"),
             new Svc("notelab-c", "C 端站点", 3010, R + "/notelab-c", "/"),
-            new Svc("notelab-play", "游戏台", 3011, R + "/notelab-play", "/play/spire"),
+            new Svc("notelab-play", "游戏中心", 3011, R + "/notelab-play", "/games"),
             new Svc("ai-lab", "AI 实验室", 8002, "/root/ai-lab", "/")
     );
 
