@@ -7,10 +7,10 @@
 # ⚠️ 之所以不写死 ssh：这些入口会随仓库同步到服务器，若无条件 ssh 就会在服务器上自己连自己。
 #
 # 用法：sync-repo.sh <仓|all> [--build | --no-build | --dry-run | -h]
-#   <仓> ∈ notelab-java | notelab-b | notelab-c | ai-lab | home | all
+#   <仓> ∈ notelab-java | notelab-b | notelab-c | notelab-play | ai-lab | home | all
 #
 # 日常不必直接调它，用同目录的快捷入口：
-#   bash sync-notelab-java.sh | sync-notelab-b.sh | sync-notelab-c.sh | sync-ai-lab.sh | sync-all.sh
+#   bash sync-notelab-java.sh | sync-notelab-b.sh | sync-notelab-c.sh | sync-notelab-play.sh | sync-ai-lab.sh | sync-all.sh
 #
 # 服务器脚本的行为（细节见 ops/sync-deploy.sh 头部注释）：
 #   · 工作区脏 → 直接拒绝（说明有人在服务器上手改过代码，先查清来源）
@@ -20,7 +20,7 @@
 set -euo pipefail
 
 SERVER_SCRIPT=/root/Notelab/notelab-java/ops/sync-deploy.sh
-KNOWN="notelab-java notelab-b notelab-c ai-lab home all"
+KNOWN="notelab-java notelab-b notelab-c notelab-play ai-lab home all"
 
 REPO=${1:-}
 shift || true
@@ -29,7 +29,7 @@ if [ -z "$REPO" ] || [ "$REPO" = "-h" ] || [ "$REPO" = "--help" ]; then
 	echo "用法：$(basename "$0") <仓|all> [--build | --no-build | --dry-run | -h]" >&2
 	echo "  仓 ∈ $KNOWN" >&2
 	echo "" >&2
-	echo "快捷入口：bash sync-notelab-java.sh / sync-notelab-b.sh / sync-notelab-c.sh / sync-ai-lab.sh / sync-all.sh" >&2
+	echo "快捷入口：bash sync-notelab-java.sh / sync-notelab-b.sh / sync-notelab-c.sh / sync-notelab-play.sh / sync-ai-lab.sh / sync-all.sh" >&2
 	echo "注意：只有文档变更（*.md / ops/* / docs/*）时默认不重建，要强制加 --build。" >&2
 	exit 2
 fi

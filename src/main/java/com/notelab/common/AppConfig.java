@@ -222,9 +222,14 @@ public final class AppConfig {
         return get("REPO_ROOT", DEFAULT_REPO_ROOT);
     }
 
-    /** C 端仓库目录 —— B 端浏览器读不到它，素材/图片候选只能靠后端扫盘下发。 */
+    /** C 端主仓库目录（个人主页 / 游戏大厅 / 学习中心 / 社区）。 */
     public static String cRepoDir() {
         return repoRoot() + "/notelab-c";
+    }
+
+    /** 游戏台独立仓库目录（/play/* 本体与素材，B 端素材候选由后端同机扫盘下发）。 */
+    public static String playRepoDir() {
+        return repoRoot() + "/notelab-play";
     }
 
     /** B 端仓库目录 —— 课程 JSON（src/content/learning）在里面，见 {@link #learningContentDir()}。 */
@@ -248,12 +253,12 @@ public final class AppConfig {
 
     // ---------- 爬塔素材清单（B 端「素材资源」页的候选池） ----------
     /**
-     * C 端爬塔素材所在目录。B 端浏览器**读不到 C 端仓库**，所以素材候选清单由后端直接扫盘下发；
-     * 后端与 C 端同机部署，默认指向 C 端仓的 public/spire（即线上 /spire 的真实来源）。
-     * 目录不存在时接口返回 available=false，不抛错（本地开发/未部署 C 端时不该把 B 端页面打挂）。
+     * 游戏台爬塔素材所在目录。B 端浏览器**读不到游戏台仓库**，所以素材候选清单由后端直接扫盘下发；
+     * 后端与游戏台同机部署，默认指向 notelab-play 仓的 public/spire（即线上 /spire 的真实来源）。
+     * 目录不存在时接口返回 available=false，不抛错（本地开发/未部署游戏台时不该把 B 端页面打挂）。
      */
     public static String spireAssetRoot() {
-        return get("SPIRE_ASSET_ROOT", cRepoDir() + "/public/spire");
+        return get("SPIRE_ASSET_ROOT", playRepoDir() + "/public/spire");
     }
 
     /**
@@ -269,12 +274,12 @@ public final class AppConfig {
 
     // ---------- 摸金行动物品图片（B 端「物品配置」页的图片下拉候选） ----------
     /**
-     * C 端摸金物品图片目录（public/loot 下的文件即线上 /loot/... 的来源）。
-     * 与爬塔素材同理：B 端浏览器读不到 C 端仓库，只能让同机的后端扫盘下发。
+     * 游戏台摸金物品图片目录（notelab-play/public/loot 下的文件即线上 /loot/... 的来源）。
+     * 与爬塔素材同理：B 端浏览器读不到游戏台仓库，只能让同机的后端扫盘下发。
      * 目录不存在时接口返回 available=false + files=[]，B 端静默退回 emoji，不报错。
      */
     public static String lootAssetRoot() {
-        return get("LOOT_ASSET_ROOT", cRepoDir() + "/public/loot");
+        return get("LOOT_ASSET_ROOT", playRepoDir() + "/public/loot");
     }
 
     /** 摸金图片 URL 前缀（C 端无 basePath，默认空 → /loot/xxx.png） */

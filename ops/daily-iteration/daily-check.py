@@ -21,15 +21,16 @@ LOGSTATE = os.path.join(OPS, ".logstate.json")   # 错误日志基线（用于�
 SERVICES = [
     ("notelab-java", 8001, "/api/menu",    {"200", "401", "403"}),
     ("notelab-c",    3010, "/games/",      {"200", "308", "301"}),
+    ("notelab-play", 3011, "/play/spire",  {"200", "308", "301"}),
     ("notelab-b",    3020, "/admin/",      {"200", "308", "301"}),
     ("ai-lab",       8002, "/api/health",  {"200"}),
     # 2026-10-28 起博客朗读与 B 端英语学习的唯一出口（替掉了 1GB 常驻的 Kokoro 容器）
     ("notelab-tts",  8881, "/health",      {"200"}),
 ]
 # git 仓：目录名 -> GitHub 仓（用于 fetch 落后检查）
-REPOS = ["notelab-java", "notelab-c", "notelab-b", "ai-lab"]
+REPOS = ["notelab-java", "notelab-c", "notelab-play", "notelab-b", "ai-lab"]
 # 前端仓（有 package-lock，可 npm audit / outdated）
-NPM_REPOS = ["/root/Notelab/notelab-c", "/root/Notelab/notelab-b"]
+NPM_REPOS = ["/root/Notelab/notelab-c", "/root/Notelab/notelab-play", "/root/Notelab/notelab-b"]
 # ai-lab venv pip
 PIP = "/root/ai-lab/.venv/bin/pip"
 
@@ -208,7 +209,7 @@ def check_logs():
         # Next 的两个前端进程会把「爬虫乱发 Server Action」记成 Error，
         # 量很大且不是业务故障 —— 计入 delta 会让每天的告警都变黄，故单独剔除并如实标注。
         noise = 0
-        if label.startswith(("notelab-b", "notelab-c")):
+        if label.startswith(("notelab-b", "notelab-c", "notelab-play")):
             _, nz, _ = sh(f"grep -c 'Server Reference ID' '{f}'")
             try:
                 noise = int(nz)
@@ -230,7 +231,7 @@ def check_logs():
         if delta > 0:
             total_new += delta
             sample_cmd = f"tail -n 200 '{f}' | grep {gp} '{pat}'"
-            if label.startswith(("notelab-b", "notelab-c")):
+            if label.startswith(("notelab-b", "notelab-c", "notelab-play")):
                 sample_cmd += " | grep -v 'Server Reference ID'"
             _, sample, _ = sh(sample_cmd + " | tail -n 3")
             if sample:

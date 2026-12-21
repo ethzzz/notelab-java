@@ -6,7 +6,7 @@
 #
 # 用法：
 #   sync-deploy.sh <仓|all> [--build] [--no-build] [--dry-run]
-#   <仓> ∈ notelab-c | notelab-b | notelab-java | home | ai-lab
+#   <仓> ∈ notelab-c | notelab-play | notelab-b | notelab-java | home | ai-lab
 #
 # 行为：校验分支与工作区 → git fetch --prune → git pull --ff-only →
 #       有变更才构建并重启（**仅文档变更默认跳过**，用 --build 强制）。
@@ -57,7 +57,7 @@ usage() {
   exit 0
 }
 
-ALL_REPOS="notelab-c notelab-b notelab-java home ai-lab"
+ALL_REPOS="notelab-c notelab-play notelab-b notelab-java home ai-lab"
 
 TARGETS=()
 for arg in "$@"; do
@@ -236,7 +236,7 @@ archguard_gate() {
   # ⚠️ 2026-10-11：notelab-c 阶段 0 重排后，源码除 src/ 外还落在 apps/ 与 packages/，
   #    只匹配 src/ 会让「改了 play 域却跳过架构扫描」——正是最该扫的变更被漏掉。
   if [ "$BUILD" != force ]; then
-    printf '%s\n' "$1" | grep -qE '^(notelab-(java|b|c)/)?(src/|apps/|packages/|archguard/)' || return 0
+    printf '%s\n' "$1" | grep -qE '^(notelab-(java|b|c|play)/)?(src/|components/|lib/|apps/|packages/|archguard/)' || return 0
   fi
   if [ "$DRY_RUN" = 1 ]; then log "  [dry-run] 跳过 ArchGuard 扫描"; return 0; fi
   log "  ArchGuard 架构门禁扫描…"
@@ -273,19 +273,6 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
       npm_install_if_needed "$changed"
       archguard_gate "$changed"
       run_next_release notelab-c "http://127.0.0.1:3010/dashboard"
-      # ⚠️ 2026-10-11（阶段 2）：/play/* 已是**独立 Next 应用**（apps/play，pm2 notelab-play，:3011）。
-      #    根目录的 `npm run build` **完全构建不到它** —— 与 notelab-b 的 collab/ 是同一个坑：
-      #    只改 apps/play/ 而不在这里单独构建+重启，代码更新会静默不生效（页面照旧，没有任何报错）。
-      #
-      # 触发条件：变更落在 apps/play/ 或 packages/shared/ 下。
-      #   · apps/play/ 是它自己的源码；
-      #   · packages/shared/ 是**两个应用共享**的 workspace 包（改它必须两个都重建，
-      #     否则会出现「core 已更新、play 还是旧逻辑」的半新半旧状态）。
-      #   · 根 tsconfig / package.json 变更同样包含在内（影响 node_modules 软链与路径映射）。
-      if printf '%s\n' "$changed" | grep -qE '^(apps/play/|packages/shared/|package(-lock)?\.json$|tsconfig\.json$)'; then
-        log "  apps/play 或 packages/shared 有变更 → 构建并重启独立应用 notelab-play"
-        run_next_release notelab-play "http://127.0.0.1:3011/play/spire" apps/play
-      fi
       # 2026-12-07：@notelab/dashboard（react-konva + Three.js，纯静态双 HTML：mask.html + controller.html）。
       # 不启独立 Node/pm2 进程，构建后发布到 /var/www/app-dashboard，由 nginx location ^~ /app-dashboard/ 服务。
       if [ "$BUILD" = force ] || printf '%s\n' "$changed" | grep -qE '^(apps/dashboard/|package(-lock)?\.json$)'; then
@@ -306,6 +293,10 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
           log "  已发布到 /var/www/app-dashboard（双入口：mask.html / controller.html）"
         fi
       fi ;;
+    notelab-play)
+      npm_install_if_needed "$changed"
+      archguard_gate "$changed"
+      run_next_release notelab-play "http://127.0.0.1:3011/play/spire" ;;
     notelab-b)
       npm_install_if_needed "$changed"
       run_next_release notelab-b "http://127.0.0.1:3020/admin/analytics"

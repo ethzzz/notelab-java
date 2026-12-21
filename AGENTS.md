@@ -25,7 +25,7 @@ ssh myapp "/root/Notelab/notelab-java/ops/sync-deploy.sh notelab-java"
 ```
 - **不要在 `/root/Notelab/notelab-java` 里手改代码**——服务器是只读部署目标；脚本发现工作区脏会直接拒绝执行。完整行为与参数见根 `AGENTS.md`「开发流程」。
 - **快捷入口**（2026-10-19 加，bash）：`ops/` 下 `sync-notelab-java.sh` / `sync-notelab-b.sh` / `sync-notelab-c.sh` /
-  `sync-ai-lab.sh` / `sync-all.sh`，不必记上面那条长命令：
+  `sync-notelab-play.sh` / `sync-ai-lab.sh` / `sync-all.sh`，不必记上面那条长命令：
 
   ```bash
   bash ops/sync-notelab-b.sh              # 有变更才构建，其余跳过
@@ -158,9 +158,9 @@ web/WebConfig 将 web/ApiPermInterceptor 注册到 /api/**。B/C 端规则由 co
 
 ### `GET /api/spire-assets/catalog`：后端扫盘下发素材候选
 
-B 端浏览器**读不到 C 端仓库**（两个独立 Next 应用、两个 basePath），而素材的真相源就是
-C 端 `public/spire` 下的真实文件。后端与 C 端同机部署，于是直接扫盘：
-`AppConfig.spireAssetRoot()`（默认 `/root/Notelab/notelab-c/public/spire`）→ 分组清单 + `manifest.json` 元数据。
+B 端浏览器**读不到游戏台仓库**（独立 Next 应用），而素材的真相源就是
+游戏台独立仓 `notelab-play/public/spire` 下的真实文件。后端与游戏台同机部署，于是直接扫盘：
+`AppConfig.spireAssetRoot()`（默认 `/root/Notelab/notelab-play/public/spire`）→ 分组清单 + `manifest.json` 元数据。
 
 - **不接受任何路径入参**（因此无穿越风险）；深度上限 3、条目上限 2000、跳过点开头的隐藏项。
 - 目录不存在时返回 `available:false` + warning，**不抛错** —— 本地开发或 C 端未部署时不该把 B 端页面打挂。
