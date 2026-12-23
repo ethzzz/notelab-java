@@ -272,8 +272,41 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
     notelab-c)
       npm_install_if_needed "$changed"
       archguard_gate "$changed"
-      run_next_release notelab-c "http://127.0.0.1:3010/dashboard"
-      # 2026-12-07：@notelab/dashboard（react-konva + Three.js，纯静态双 HTML：mask.html + controller.html）。
+      # Monorepo 单仓多服务增量发布：改哪个子应用就只构建/发布哪个，互不影响。
+      # 1) 根 Next.js 应用（notelab-c :3010）：仅在根源码/共享层/根配置变更或 --build 时重建重启
+      local need_core=0
+      if [ "$BUILD" = force ]; then
+        need_core=1
+      elif printf '%s\n' "$changed" | grep -qvE '^(apps/(portal|dashboard)/|docs/|archguard/|.*\.md$)'; then
+        need_core=1
+      fi
+      if [ "$need_core" = 1 ]; then
+        run_next_release notelab-c "http://127.0.0.1:3010/dashboard"
+      else
+        log "  仅子应用变更 → 跳过根 notelab-c (:3010) 构建与重启"
+      fi
+
+      # 2) @notelab/portal（纯静态 3D 轨道入口主页，0 后台进程，发布到 /var/www/notelab-portal）
+      if [ "$BUILD" = force ] || printf '%s\n' "$changed" | grep -qE '^(apps/portal/|package(-lock)?\.json$)'; then
+        log "  apps/portal 有变更 → 构建并发布静态产物到 /var/www/notelab-portal"
+        run_build "notelab-portal" "npm run build -w @notelab/portal"
+        if [ "$DRY_RUN" = 1 ]; then
+          log "  [dry-run] 跳过 /var/www/notelab-portal 发布"
+        else
+          local pts pbak
+          pts=$(date +%Y%m%d-%H%M%S)
+          pbak="/root/backups/notelab-portal-static-$pts"
+          if [ -d /var/www/notelab-portal ]; then
+            cp -a /var/www/notelab-portal "$pbak" || die "备份 /var/www/notelab-portal 失败，已中止发布"
+          fi
+          rm -rf /var/www/notelab-portal && mkdir -p /var/www/notelab-portal
+          cp -a apps/portal/dist/. /var/www/notelab-portal/ || die "回填 apps/portal/dist 失败（旧版备份：$pbak）"
+          chmod -R a+rX /var/www/notelab-portal
+          log "  已发布到 /var/www/notelab-portal"
+        fi
+      fi
+
+      # 3) @notelab/dashboard（react-konva + Three.js，纯静态双 HTML：mask.html + controller.html）。
       # 不启独立 Node/pm2 进程，构建后发布到 /var/www/app-dashboard，由 nginx location ^~ /app-dashboard/ 服务。
       if [ "$BUILD" = force ] || printf '%s\n' "$changed" | grep -qE '^(apps/dashboard/|package(-lock)?\.json$)'; then
         log "  apps/dashboard 有变更 → 构建并发布静态产物到 /var/www/app-dashboard"
