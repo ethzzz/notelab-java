@@ -277,7 +277,7 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
       local need_core=0
       if [ "$BUILD" = force ]; then
         need_core=1
-      elif printf '%s\n' "$changed" | grep -qvE '^(apps/(portal|dashboard)/|docs/|archguard/|.*\.md$)'; then
+      elif printf '%s\n' "$changed" | grep -qvE '^(apps/(portal|dashboard|h5|tools)/|docs/|archguard/|.*\.md$)'; then
         need_core=1
       fi
       if [ "$need_core" = 1 ]; then
@@ -306,7 +306,47 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
         fi
       fi
 
-      # 3) @notelab/dashboard（react-konva + Three.js，纯静态双 HTML：mask.html + controller.html）。
+      # 3) @notelab/h5（纯静态移动端 H5 实验室，0 后台进程，发布到 /var/www/notelab-h5）
+      if [ "$BUILD" = force ] || printf '%s\n' "$changed" | grep -qE '^(apps/h5/|package(-lock)?\.json$)'; then
+        log "  apps/h5 有变更 → 构建并发布静态产物到 /var/www/notelab-h5"
+        run_build "notelab-h5" "npm run build -w @notelab/h5"
+        if [ "$DRY_RUN" = 1 ]; then
+          log "  [dry-run] 跳过 /var/www/notelab-h5 发布"
+        else
+          local hts hbak
+          hts=$(date +%Y%m%d-%H%M%S)
+          hbak="/root/backups/notelab-h5-static-$hts"
+          if [ -d /var/www/notelab-h5 ]; then
+            cp -a /var/www/notelab-h5 "$hbak" || die "备份 /var/www/notelab-h5 失败，已中止发布"
+          fi
+          rm -rf /var/www/notelab-h5 && mkdir -p /var/www/notelab-h5
+          cp -a apps/h5/dist/. /var/www/notelab-h5/ || die "回填 apps/h5/dist 失败（旧版备份：$hbak）"
+          chmod -R a+rX /var/www/notelab-h5
+          log "  已发布到 /var/www/notelab-h5"
+        fi
+      fi
+
+      # 4) @notelab/tools（纯静态工具与 3D 实验室，0 后台进程，发布到 /var/www/notelab-tools）
+      if [ "$BUILD" = force ] || printf '%s\n' "$changed" | grep -qE '^(apps/tools/|package(-lock)?\.json$)'; then
+        log "  apps/tools 有变更 → 构建并发布静态产物到 /var/www/notelab-tools"
+        run_build "notelab-tools" "npm run build -w @notelab/tools"
+        if [ "$DRY_RUN" = 1 ]; then
+          log "  [dry-run] 跳过 /var/www/notelab-tools 发布"
+        else
+          local tts tbak
+          tts=$(date +%Y%m%d-%H%M%S)
+          tbak="/root/backups/notelab-tools-static-$tts"
+          if [ -d /var/www/notelab-tools ]; then
+            cp -a /var/www/notelab-tools "$tbak" || die "备份 /var/www/notelab-tools 失败，已中止发布"
+          fi
+          rm -rf /var/www/notelab-tools && mkdir -p /var/www/notelab-tools
+          cp -a apps/tools/dist/. /var/www/notelab-tools/ || die "回填 apps/tools/dist 失败（旧版备份：$tbak）"
+          chmod -R a+rX /var/www/notelab-tools
+          log "  已发布到 /var/www/notelab-tools"
+        fi
+      fi
+
+      # 5) @notelab/dashboard（react-konva + Three.js，纯静态双 HTML：mask.html + controller.html）。
       # 不启独立 Node/pm2 进程，构建后发布到 /var/www/app-dashboard，由 nginx location ^~ /app-dashboard/ 服务。
       if [ "$BUILD" = force ] || printf '%s\n' "$changed" | grep -qE '^(apps/dashboard/|package(-lock)?\.json$)'; then
         log "  apps/dashboard 有变更 → 构建并发布静态产物到 /var/www/app-dashboard"
