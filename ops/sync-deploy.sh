@@ -277,7 +277,7 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
       local need_core=0
       if [ "$BUILD" = force ]; then
         need_core=1
-      elif printf '%s\n' "$changed" | grep -qvE '^(apps/(portal|dashboard|h5|tools)/|docs/|archguard/|.*\.md$)'; then
+      elif printf '%s\n' "$changed" | grep -qvE '^(apps/(portal|dashboard|h5|tools|learn)/|docs/|archguard/|.*\.md$)'; then
         need_core=1
       fi
       if [ "$need_core" = 1 ]; then
@@ -346,7 +346,27 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
         fi
       fi
 
-      # 5) @notelab/dashboard（react-konva + Three.js，纯静态双 HTML：mask.html + controller.html）。
+      # 5) @notelab/learn（纯静态学习与知识中心，0 后台进程，发布到 /var/www/notelab-learn）
+      if [ "$BUILD" = force ] || printf '%s\n' "$changed" | grep -qE '^(apps/learn/|packages/shared/|package(-lock)?\.json$)'; then
+        log "  apps/learn 有变更 → 构建并发布静态产物到 /var/www/notelab-learn"
+        run_build "notelab-learn" "npm run build -w @notelab/learn"
+        if [ "$DRY_RUN" = 1 ]; then
+          log "  [dry-run] 跳过 /var/www/notelab-learn 发布"
+        else
+          local lts lbak
+          lts=$(date +%Y%m%d-%H%M%S)
+          lbak="/root/backups/notelab-learn-static-$lts"
+          if [ -d /var/www/notelab-learn ]; then
+            cp -a /var/www/notelab-learn "$lbak" || die "备份 /var/www/notelab-learn 失败，已中止发布"
+          fi
+          rm -rf /var/www/notelab-learn && mkdir -p /var/www/notelab-learn
+          cp -a apps/learn/dist/. /var/www/notelab-learn/ || die "回填 apps/learn/dist 失败（旧版备份：$lbak）"
+          chmod -R a+rX /var/www/notelab-learn
+          log "  已发布到 /var/www/notelab-learn"
+        fi
+      fi
+
+      # 6) @notelab/dashboard（react-konva + Three.js，纯静态双 HTML：mask.html + controller.html）。
       # 不启独立 Node/pm2 进程，构建后发布到 /var/www/app-dashboard，由 nginx location ^~ /app-dashboard/ 服务。
       if [ "$BUILD" = force ] || printf '%s\n' "$changed" | grep -qE '^(apps/dashboard/|package(-lock)?\.json$)'; then
         log "  apps/dashboard 有变更 → 构建并发布静态产物到 /var/www/app-dashboard"
