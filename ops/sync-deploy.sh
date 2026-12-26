@@ -277,7 +277,7 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
       local need_core=0
       if [ "$BUILD" = force ]; then
         need_core=1
-      elif printf '%s\n' "$changed" | grep -qvE '^(apps/(portal|dashboard|h5|tools|learn)/|docs/|archguard/|.*\.md$)'; then
+      elif printf '%s\n' "$changed" | grep -qvE '^(apps/(portal|dashboard|h5|tools|learn|community)/|docs/|archguard/|.*\.md$)'; then
         need_core=1
       fi
       if [ "$need_core" = 1 ]; then
@@ -366,7 +366,27 @@ build_and_restart() {  # $1=仓名 $2=变更文件清单
         fi
       fi
 
-      # 6) @notelab/dashboard（react-konva + Three.js，纯静态双 HTML：mask.html + controller.html）。
+      # 6) @notelab/community（纯静态独立社区广场，0 后台进程，发布到 /var/www/notelab-community）
+      if [ "$BUILD" = force ] || printf '%s\n' "$changed" | grep -qE '^(apps/community/|packages/shared/|package(-lock)?\.json$)'; then
+        log "  apps/community 有变更 → 构建并发布静态产物到 /var/www/notelab-community"
+        run_build "notelab-community" "npm run build -w @notelab/community"
+        if [ "$DRY_RUN" = 1 ]; then
+          log "  [dry-run] 跳过 /var/www/notelab-community 发布"
+        else
+          local cts cbak
+          cts=$(date +%Y%m%d-%H%M%S)
+          cbak="/root/backups/notelab-community-static-$cts"
+          if [ -d /var/www/notelab-community ]; then
+            cp -a /var/www/notelab-community "$cbak" || die "备份 /var/www/notelab-community 失败，已中止发布"
+          fi
+          rm -rf /var/www/notelab-community && mkdir -p /var/www/notelab-community
+          cp -a apps/community/dist/. /var/www/notelab-community/ || die "回填 apps/community/dist 失败（旧版备份：$cbak）"
+          chmod -R a+rX /var/www/notelab-community
+          log "  已发布到 /var/www/notelab-community"
+        fi
+      fi
+
+      # 7) @notelab/dashboard（react-konva + Three.js，纯静态双 HTML：mask.html + controller.html）。
       # 不启独立 Node/pm2 进程，构建后发布到 /var/www/app-dashboard，由 nginx location ^~ /app-dashboard/ 服务。
       if [ "$BUILD" = force ] || printf '%s\n' "$changed" | grep -qE '^(apps/dashboard/|package(-lock)?\.json$)'; then
         log "  apps/dashboard 有变更 → 构建并发布静态产物到 /var/www/app-dashboard"
